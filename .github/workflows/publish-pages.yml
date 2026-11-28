@@ -1,0 +1,72 @@
+name: Publish Static Market Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: market-pages-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: market
+
+jobs:
+  build:
+    name: Build Static Market Dist
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: market
+
+      - name: Check out the standalone SDK source
+        uses: actions/checkout@v4
+        with:
+          repository: ThermalEng/pIES
+          ref: 7cf703b7d40210b0ef72afe493724f98d9d43854
+          path: sdk-source
+          sparse-checkout: sdk
+          persist-credentials: false
+
+      - name: Build dist index and packages in Docker
+        run: |
+          mkdir -p dist
+          docker run --rm \
+            -v "$PWD:/src/market:ro" \
+            -v "$GITHUB_WORKSPACE/sdk-source/sdk:/src/sdk:ro" \
+            -v "$PWD/dist:/dist" \
+            python:3.12-slim \
+            sh -c 'cp -a /src/sdk /tmp/sdk && cp -a /src/market /tmp/market && cd /tmp/market && pip install --no-cache-dir /tmp/sdk . && python -m pies_market.build_index --market-root . --out-dir /dist --json'
+
+      - name: Check the built site in Chromium
+        run: |
+          docker run --rm --ipc=host \
+            -v "$PWD:/src/market:ro" \
+            mcr.microsoft.com/playwright:v1.54.2-noble \
+            sh -c 'mkdir -p /tmp/pw/market && cp -a /src/market/dist /tmp/pw/market/dist && cp /src/market/tests/e2e/market-site.spec.ts /tmp/pw/market-site.spec.ts && cd /tmp/pw && printf "{\"private\":true,\"type\":\"module\"}\n" > package.json && npm install --no-audit --no-fund @playwright/test@1.54.2 && MARKET_DIST_DIR=/tmp/pw/market/dist npx playwright test --browser=chromium market-site.spec.ts'
+
+      - name: Upload GitHub Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: market/dist
+
+  deploy:
+    name: Deploy to GitHub Pages
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy static site
+        id: deployment
+        uses: actions/deploy-pages@v4
