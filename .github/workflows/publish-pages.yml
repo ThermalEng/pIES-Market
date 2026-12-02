@@ -25,24 +25,14 @@ jobs:
         with:
           path: market
 
-      - name: Check out the standalone SDK source
-        uses: actions/checkout@v4
-        with:
-          repository: ThermalEng/pIES
-          ref: 7cf703b7d40210b0ef72afe493724f98d9d43854
-          path: sdk-source
-          sparse-checkout: sdk
-          persist-credentials: false
-
       - name: Build dist index and packages in Docker
         run: |
           mkdir -p dist
           docker run --rm \
             -v "$PWD:/src/market:ro" \
-            -v "$GITHUB_WORKSPACE/sdk-source/sdk:/src/sdk:ro" \
             -v "$PWD/dist:/dist" \
             python:3.12-slim \
-            sh -c 'cp -a /src/sdk /tmp/sdk && cp -a /src/market /tmp/market && cd /tmp/market && pip install --no-cache-dir /tmp/sdk . && python -m pies_market.build_index --market-root . --out-dir /dist --json'
+            sh -c 'cp -a /src/market /tmp/market && cd /tmp/market && pip install --no-cache-dir . && python -m pies_market.build_index --market-root . --out-dir /dist --json'
 
       - name: Check the built site in Chromium
         run: |

@@ -2,15 +2,27 @@
 
 Standalone static public market for pIES device models (`ies.device-model@1.0.0`) and algorithm plugins (`ies.algorithm-plugin@1.0.0`).
 
-- **Zero backend / database dependency**: uses only `pies-sdk` and `PyYAML`.
+- **Zero backend / database dependency**: uses only `PyYAML` and `jsonschema` against single-source `contracts/schemas/`.
 - **Publisher registry (`publishers.yaml`)**: binds community/vendor prefixes to HMAC-SHA256 email digests (zero plaintext emails); official `ies.*` artifacts live under `artifacts/ies/...` without registering `ies`.
 - **Read-only PR validation (`pies_market.check_pr`)**: validates `publishers.yaml`, artifact ownership, device YAML schemas, plugin packages (`require_market_fields=True`), and optional `--network=none --read-only` Docker container self-tests against `pies-plugin-base:latest`.
 - **Deterministic static release (`pies_market.build_index`)**: builds `dist/index.json` (`ies.market-index@1.0.0`), deterministic packages under `dist/artifacts/`, and copies the zero-build static browse/download portal `site/` into `dist/`.
 
-## Deployment
+## Official catalog for pIES 1.3.0
 
-The initial source is exported from [pIES PR #89](https://github.com/ThermalEng/pIES/pull/89), reviewed through commit `aa991651e2597c7ed33069a7bf2d57d147f95d94` and merged as `7cf703b7d40210b0ef72afe493724f98d9d43854`.
+The [published index](https://thermaleng.github.io/pIES-Market/index.json) lists all 25 official artifacts, including 11 base device models and four core calculation plugins. The catalog is generated from the [pIES source repository](https://github.com/ThermalEng/pIES).
 
-The workflows check out only the standalone `sdk/` source from that fixed public pIES commit. They install it in Docker before installing this package, and PR validation builds the SDK's plugin base image locally on the runner. No pre-published PyPI SDK or GHCR runtime image is required.
+## Official Reference Catalog (`artifacts/ies/`)
 
-A push to `main` builds the static distribution, checks the real output in Chromium, and deploys it to [GitHub Pages](https://thermaleng.github.io/pIES-Market/). The public catalog is [index.json](https://thermaleng.github.io/pIES-Market/index.json).
+### Device Models (`ies.device-model@1.0.0`, `revision: 1`)
+- `ies.device.solar_pv_sample` (`r1`): Sample PV component (`solar_irradiance` -> `electric_out`).
+- `ies.device.chp` (`r1`): Gas-fired combined heat and power unit (`gas_in` -> `electric_out` + `heat_out`).
+- `ies.device.thermal_storage` (`r1`): Bidirectional thermal energy storage tank (`heat`, `stored_energy` with `standby_retention`).
+- `ies.device.absorption_chiller` (`r1`): Heat-driven absorption chiller (`heat_in` + `electricity_in` -> `cool_out`).
+- `ies.device.wind_turbine` (`r1`): Wind turbine generator (`wind_capacity_factor` -> `electric_out`).
+
+### Computation Plugins (`ies.algorithm-plugin@1.0.0`, `1.0.0`)
+- `ies.predictor.seasonal_joint@1.0.0` (`predictor`): Seasonal moving-average multi-target predictor (`ies.stage-input@1.0.0` -> `ies.prediction-output@1.0.0`).
+- `ies.solver.highspy_ref@1.0.0` (`solver`): Reference `highspy==1.7.2` MILP/LP solver (`ies.solver-bundle.mps@1.0.0` -> `ies.primal-solution@1.0.0`).
+- `ies.algorithm.economic_dispatch@1.0.0` (`algorithm`): Iterative Lagrangian dual-bisection dispatch (`ies.stage-input@1.0.0` -> `ies.engineering-solution@1.0.0` + `/work/out/iterations.jsonl`).
+- `ies.evaluator.sample_carbon@1.0.0` (`evaluator`): Sample grid-import CO2 evaluator (`ies.engineering-solution@1.0.0` -> `ies.evaluation-report@1.0.0`).
+- `ies.evaluator.carbon_reliability@1.0.0` (`evaluator`): Carbon emissions & supply/renewable reliability evaluator (`ies.engineering-solution@1.0.0` -> `ies.evaluation-report@1.0.0`).
