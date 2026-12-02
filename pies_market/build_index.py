@@ -7,22 +7,22 @@ import hashlib
 import json
 import shutil
 import sys
+import tempfile
 import zipfile
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from pies_sdk import (
+from pies_market._common import MarketValidationError
+from pies_market._contracts import (
     MARKET_INDEX_SCHEMA,
     MARKET_INDEX_VERSION,
-    PiesSdkError,
+    MarketError,
     pack_plugin_package,
-    validate_market_index,
     write_json_file,
 )
-
-from pies_market._common import MarketValidationError
 from pies_market.check_pr import _load_and_check_publishers, scan_and_validate_artifacts
+from pies_market.official_suite import assemble_official_plugin, has_official_inject
 
 
 def _extract_readme_from_zip(archive: Path, dest: Path) -> bool:
@@ -100,12 +100,24 @@ def build_market_index(
             rel_pkg = f"artifacts/{entry.id}-{entry.version}.algorithm.zip"
             dest_pkg = output_root / rel_pkg
             if entry.source_path.is_dir():
-                packed = pack_plugin_package(
-                    entry.source_path,
-                    output_path=dest_pkg,
-                    run_validate=False,
-                    require_market_fields=True,
-                )
+                if has_official_inject(entry.artifact_dir):
+                    with tempfile.TemporaryDirectory(prefix="pies-mkt-pack-") as tmp_pack:
+                        assembled = assemble_official_plugin(
+                            entry.artifact_dir, Path(tmp_pack) / "plugin", market_root=root
+                        )
+                        packed = pack_plugin_package(
+                            assembled,
+                            output_path=dest_pkg,
+                            run_validate=False,
+                            require_market_fields=True,
+                        )
+                else:
+                    packed = pack_plugin_package(
+                        entry.source_path,
+                        output_path=dest_pkg,
+                        run_validate=False,
+                        require_market_fields=True,
+                    )
                 digest = packed["sha256"]
                 size_bytes = packed["size_bytes"]
             else:
@@ -150,9 +162,8 @@ def build_market_index(
         "generated_at": timestamp,
         "artifacts": index_artifacts,
     }
-    validated_index = validate_market_index(index_payload)
-    write_json_file(output_root / "index.json", validated_index)
-    return validated_index
+    write_json_file(output_root / "index.json", index_payload)
+    return index_payload
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -194,7 +205,7 @@ def main(argv: list[str] | None = None) -> int:
                 f"(artifacts={len(index_doc['artifacts'])}, generated_at={index_doc['generated_at']})"
             )
         return 0
-    except PiesSdkError as exc:
+    except MarketError as exc:
         if args.json:
             print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False, indent=2))
         else:
