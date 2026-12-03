@@ -88,9 +88,16 @@ _FORBIDDEN_MODULE_PREFIXES = (
 
 @pytest.fixture(scope="module")
 def official_market(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    """Give mutation and catalog tests a clean official fixture."""
+    """Keep mutation tests on one published release per official artifact."""
     root = tmp_path_factory.mktemp("official_market")
     shutil.copytree(SOURCE_ROOT / "artifacts" / "ies", root / "artifacts" / "ies")
+    for artifact in (root / "artifacts" / "ies").iterdir():
+        baseline = "r1" if artifact.name.startswith("ies.device.") else "1.0.0"
+        if artifact.name == "ies.solver.highs":
+            baseline = "1.7.2"
+        for release in artifact.iterdir():
+            if release.name != baseline:
+                shutil.rmtree(release)
     shutil.copytree(SOURCE_ROOT / "site", root / "site")
     (root / "publishers.yaml").write_text(
         'schema: ies.publishers\nschema_version: "1.0.0"\npublishers: {}\n',
