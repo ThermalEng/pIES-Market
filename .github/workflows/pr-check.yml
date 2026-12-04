@@ -1,6 +1,5 @@
 name: Market PR Check
 
-# Strictly read-only PR validation (never pull_request_target; zero secrets).
 on:
   pull_request:
     branches: [main]
@@ -13,8 +12,12 @@ concurrency:
   group: market-pr-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
+defaults:
+  run:
+    working-directory: market
+
 env:
-  PIES_PLUGIN_BASE_IMAGE: ghcr.io/thermaleng/pies-plugin-base:1.2.0
+  PIES_PLUGIN_BASE_IMAGE: pies-plugin-base:latest
 
 jobs:
   validate_market_pr:
@@ -24,12 +27,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          path: market
           fetch-depth: 0
 
-      - name: Pull plugin runtime base image for --network=none self-tests
-        run: docker pull "$PIES_PLUGIN_BASE_IMAGE"
+      - name: Build plugin runtime base image
+        run: docker build -f docker/Dockerfile.plugin-base -t "$PIES_PLUGIN_BASE_IMAGE" docker
 
-      - name: Run read-only market PR validation with --network=none Docker self-tests
+      - name: Run market validation and isolated offline plugin self-tests
         env:
           MARKET_BASE_REF: origin/${{ github.base_ref || 'main' }}
           PR_HEAD_REF: ${{ github.head_ref }}
@@ -41,7 +45,7 @@ jobs:
           docker run --rm \
             -v "$(command -v docker):/usr/local/bin/docker:ro" \
             -v /var/run/docker.sock:/var/run/docker.sock \
-            -v "$PWD:/repo:ro" \
+            -v "$PWD:/src/market:ro" \
             -v "$MKT_WORK:/mkt-work" \
             -e PIES_TEST_CONTAINER_ROOT=/mkt-work \
             -e PIES_TEST_HOST_ROOT="$MKT_WORK" \
@@ -50,5 +54,10 @@ jobs:
             -e MARKET_BASE_REF="$MARKET_BASE_REF" \
             -e PR_HEAD_REF="$PR_HEAD_REF" \
             python:3.12-slim \
-            sh -c 'apt-get update -qq && apt-get install -y -qq --no-install-recommends git >/dev/null && cp -a /repo /tmp/repo && cd /tmp/repo && git config --global --add safe.directory /tmp/repo && pip install --no-cache-dir ".[dev]" && ruff check pies_market tests && python -m pies_market.check_pr --market-root . --base-ref "$MARKET_BASE_REF" --pr-head-ref "$PR_HEAD_REF" --pr-body-file /mkt-work/pr_body.txt --docker-selftest --json && pytest -vv -ra tests'
-          rm -rf "$MKT_WORK" || true
+            sh -c 'apt-get update -qq && apt-get install -y -qq --no-install-recommends git >/dev/null && cp -a /src/market /tmp/market && cd /tmp/market && git config --global --add safe.directory /tmp/market && pip install --no-cache-dir -e ".[dev]" && ruff check pies_market tests && python -m pies_market.check_pr --market-root . --base-ref "$MARKET_BASE_REF" --pr-head-ref "$PR_HEAD_REF" --pr-body-file /mkt-work/pr_body.txt --docker-selftest --json && pytest -vv -ra tests'
+
+      - name: Clean self-test files and runtime image
+        if: always()
+        run: |
+          rm -rf "$RUNNER_TEMP/pies-market-${{ github.run_id }}" || true
+          docker rmi -f "$PIES_PLUGIN_BASE_IMAGE" || true
