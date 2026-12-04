@@ -7,7 +7,7 @@ Standalone static public market for pIES device models (`ies.device-model@1.0.0`
 - **Read-only PR validation (`pies_market.check_pr`)**: validates `publishers.yaml`, artifact ownership, device YAML schemas, plugin packages (`require_market_fields=True`), and optional `--network=none --read-only` Docker container self-tests against `pies-plugin-base:latest`.
 - **Deterministic static release (`pies_market.build_index`)**: builds `dist/index.json` (`ies.market-index@1.0.0`), deterministic packages under `dist/artifacts/`, and copies the zero-build static browse/download portal `site/` into `dist/`.
 
-## Official catalog for pIES 1.4.0
+## Official catalog for pIES 1.5.0
 
 The [published index](https://thermaleng.github.io/pIES-Market/index.json) includes 23 new official releases with bilingual engineering guidance. Previously published releases remain available. The catalog is generated from the [pIES source repository](https://github.com/ThermalEng/pIES).
 
