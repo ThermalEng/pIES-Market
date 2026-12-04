@@ -6,8 +6,8 @@ revision: 1
 name:
   zh_cn: 光伏示例组件
   en_us: Sample Solar PV Device
-description: Temporary live E2E acceptance smoke test device (will be closed without
-  merging).
+description: Temporary live E2E acceptance smoke test device (broken equation to trigger
+  real CI failure email).
 publisher: smoke99
 license: MPL-2.0
 compatibility:

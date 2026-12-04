@@ -75,4 +75,4 @@ interfaces:
         en-US: Positive (+) supplies active power to the electric bus.
 equations:
   variables: {}
-  relations: [{id: pv_generation, expression: 'electric_out[t] = rated_capacity_kwp * solar_irradiance[t] / undeclared_ref_irradiance'}]
+  relations: [{id: pv_generation, expression: 'electric_out[t] = (rated_capacity_kwp * solar_irradiance[t]'}]
