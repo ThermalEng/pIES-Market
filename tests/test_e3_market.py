@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import ast
 import hashlib
-import hmac
 import json
 import os
 import secrets
@@ -33,14 +32,6 @@ from pies_market._contracts import (
 )
 
 _NS_ALPHABET = "0123456789abcdefghjkmnpqrstvwxyz"
-
-
-def compute_publisher_email_digest(email: str, *, hmac_secret: str) -> str:
-    return hmac.new(
-        hmac_secret.encode("utf-8"),
-        email.strip().lower().encode("utf-8"),
-        hashlib.sha256,
-    ).hexdigest()
 
 
 def generate_public_namespace() -> str:
@@ -110,23 +101,35 @@ def _copy_market(official_market: Path, dest: Path) -> Path:
     return shutil.copytree(official_market, dest, ignore=shutil.ignore_patterns("__pycache__"))
 
 
-def test_publishers_registry_and_zero_plaintext(official_market: Path, tmp_path: Path) -> None:
+def test_publishers_registry_public_email_and_reserved_rules(
+    official_market: Path, tmp_path: Path
+) -> None:
     pub_file = official_market / "publishers.yaml"
-    raw_text = pub_file.read_text(encoding="utf-8")
-    assert "@" not in raw_text
-
     doc = load_strict_yaml(pub_file, label="publishers.yaml")
     validated = validate_publishers_registry(doc)
     assert validated["schema"] == "ies.publishers"
     assert validated["publishers"] == {}
 
-    # Reserved 'ies' cannot be registered in publishers.yaml
+    # Official 'ies' may optionally register a public contact entry
+    ies_contact = _copy_market(official_market, tmp_path / "ies_contact")
+    (ies_contact / "publishers.yaml").write_text(
+        (
+            'schema: ies.publishers\nschema_version: "1.0.0"\n'
+            'publishers:\n  ies:\n    email: "market@ies-official.org"\n    status: active\n'
+        ),
+        encoding="utf-8",
+    )
+    assert check_market_pr(ies_contact)["ok"] is True
+    idx = build_market_index(ies_contact, tmp_path / "dist_ies_contact", generated_at="2026-12-04T00:00:00Z")
+    assert validate_market_index(idx)
+    assert all(item.get("maintainer_email") == "market@ies-official.org" for item in idx["artifacts"])
+
+    # Reserved non-official prefixes (e.g. 'admin') cannot be registered in publishers.yaml
     bad_reserved = _copy_market(official_market, tmp_path / "bad_pub_reserved")
-    digest = compute_publisher_email_digest("ops@example.org", hmac_secret="test-secret")
     (bad_reserved / "publishers.yaml").write_text(
         (
             'schema: ies.publishers\nschema_version: "1.0.0"\n'
-            f'publishers:\n  ies:\n    email_digest: "{digest}"\n    status: active\n'
+            'publishers:\n  admin:\n    email: "ops@example.org"\n    status: active\n'
         ),
         encoding="utf-8",
     )
@@ -146,13 +149,12 @@ def test_seed_market_pr_check_and_publisher_ownership_rules(official_market: Pat
     seed_meta_text = (seed_dev_dir / "meta.yaml").read_text(encoding="utf-8")
     seed_yaml_text = (seed_dev_dir / "ies.device.solar_pv_sample.device.yaml").read_text(encoding="utf-8")
 
-    # Active community publisher works when registered with explicit status: active
-    digest = compute_publisher_email_digest("vendor@acme.org", hmac_secret="secret")
+    # Active community publisher works when registered with explicit status: active and email
     active_market = _copy_market(official_market, tmp_path / "active_pub")
     (active_market / "publishers.yaml").write_text(
         (
             'schema: ies.publishers\nschema_version: "1.0.0"\n'
-            f'publishers:\n  acme:\n    email_digest: "{digest}"\n    status: active\n'
+            'publishers:\n  acme:\n    email: "vendor@acme.org"\n    status: active\n'
         ),
         encoding="utf-8",
     )
@@ -170,28 +172,36 @@ def test_seed_market_pr_check_and_publisher_ownership_rules(official_market: Pat
     )
     (acme_dir / "README.md").write_text("# ACME Pump\n", encoding="utf-8")
     assert check_market_pr(active_market)["artifacts_checked"] == 26
+    built = build_market_index(active_market, tmp_path / "dist_acme", generated_at="2026-12-04T00:00:00Z")
+    acme_items = [a for a in built["artifacts"] if a["id"] == "acme.device.pump"]
+    assert len(acme_items) == 1 and acme_items[0]["maintainer_email"] == "vendor@acme.org"
+    ies_items = [a for a in built["artifacts"] if a["publisher"] == "ies"]
+    assert ies_items and all("maintainer_email" not in a for a in ies_items)
 
     # Missing status in publishers.yaml must be rejected (must not default to active)
     (active_market / "publishers.yaml").write_text(
         (
             'schema: ies.publishers\nschema_version: "1.0.0"\n'
-            f'publishers:\n  acme:\n    email_digest: "{digest}"\n'
+            'publishers:\n  acme:\n    email: "vendor@acme.org"\n'
         ),
         encoding="utf-8",
     )
-    with pytest.raises(MarketValidationError, match="explicit status='active'"):
+    with pytest.raises(MarketError, match="status"):
         check_market_pr(active_market)
 
-    # Suspended publisher rejected
+    # Suspended publisher does NOT break full-repo scan or historical market build
     (active_market / "publishers.yaml").write_text(
         (
             'schema: ies.publishers\nschema_version: "1.0.0"\n'
-            f'publishers:\n  acme:\n    email_digest: "{digest}"\n    status: suspended\n'
+            'publishers:\n  acme:\n    email: "vendor@acme.org"\n    status: suspended\n'
         ),
         encoding="utf-8",
     )
-    with pytest.raises(MarketValidationError, match="explicit status='active'"):
-        check_market_pr(active_market)
+    assert check_market_pr(active_market)["artifacts_checked"] == 26
+    suspended_idx = build_market_index(
+        active_market, tmp_path / "dist_suspended", generated_at="2026-12-04T00:00:00Z"
+    )
+    assert any(a["id"] == "acme.device.pump" for a in suspended_idx["artifacts"])
 
     # Unregistered publisher rejected
     (active_market / "publishers.yaml").write_text(
@@ -792,12 +802,11 @@ def test_official_suite_bundle_and_export_and_inject_guard(official_market: Path
     assert keep_marker.read_text(encoding="utf-8") == "community-preserved\n"
 
     # 3) Non-official publisher must NOT be allowed to use official_inject.yaml
-    digest = compute_publisher_email_digest("vendor@acme.org", hmac_secret="secret")
     bad_mkt = _copy_market(official_market, tmp_path / "bad_inject_mkt")
     (bad_mkt / "publishers.yaml").write_text(
         (
             'schema: ies.publishers\nschema_version: "1.0.0"\n'
-            f'publishers:\n  acme:\n    email_digest: "{digest}"\n    status: active\n'
+            'publishers:\n  acme:\n    email: "vendor@acme.org"\n    status: active\n'
         ),
         encoding="utf-8",
     )
@@ -880,3 +889,82 @@ def test_market_plugin_schema_enforces_consumes_produces_and_single_evaluator_ou
     )
     with pytest.raises(MarketError):
         validate_plugin_package(base_dir, require_market_fields=True)
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git CLI not installed in container")
+def test_incremental_base_ref_real_git_repo(official_market: Path, tmp_path: Path) -> None:
+    """Real git CLI verification of `--base-ref` decoupling suspended publishers & delisting."""
+    repo = _copy_market(official_market, tmp_path / "real_git_market")
+    seed_dev_dir = official_market / "artifacts" / "ies" / "ies.device.solar_pv_sample" / "r1"
+    seed_meta_text = (seed_dev_dir / "meta.yaml").read_text(encoding="utf-8")
+    seed_yaml_text = (seed_dev_dir / "ies.device.solar_pv_sample.device.yaml").read_text(encoding="utf-8")
+
+    (repo / "publishers.yaml").write_text(
+        'schema: ies.publishers\nschema_version: "1.0.0"\n'
+        'publishers:\n  acme:\n    email: "vendor@acme.org"\n    status: active\n',
+        encoding="utf-8",
+    )
+    acme_r1 = repo / "artifacts" / "acme" / "acme.device.pump" / "r1"
+    acme_r1.mkdir(parents=True)
+    (acme_r1 / "meta.yaml").write_text(
+        seed_meta_text.replace("ies.device.solar_pv_sample", "acme.device.pump").replace(
+            "publisher: ies", "publisher: acme"
+        ),
+        encoding="utf-8",
+    )
+    (acme_r1 / "acme.device.pump.device.yaml").write_text(
+        seed_yaml_text.replace("ies.device.solar_pv_sample", "acme.device.pump"),
+        encoding="utf-8",
+    )
+    (acme_r1 / "README.md").write_text("# ACME Pump r1\n", encoding="utf-8")
+
+    def git(*args: str) -> None:
+        proc = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, check=False)
+        assert proc.returncode == 0, f"git {args} failed: {proc.stderr}"
+
+    git("init", "-b", "main")
+    git("config", "user.email", "ci@ies.local")
+    git("config", "user.name", "CI")
+    git("add", ".")
+    git("commit", "-m", "initial")
+
+    git("checkout", "-b", "admin-suspend", "main")
+    (repo / "publishers.yaml").write_text(
+        'schema: ies.publishers\nschema_version: "1.0.0"\n'
+        'publishers:\n  acme:\n    email: "vendor@acme.org"\n    status: suspended\n',
+        encoding="utf-8",
+    )
+    git("commit", "-am", "suspend acme")
+    assert check_market_pr(repo, base_ref="main")["ok"] is True
+
+    git("checkout", "main")
+    git("merge", "--ff-only", "admin-suspend")
+
+    git("checkout", "-b", "admin-delist", "main")
+    meta_r1 = acme_r1 / "meta.yaml"
+    meta_r1.write_text(
+        meta_r1.read_text(encoding="utf-8").replace("delisted: false", "delisted: true"),
+        encoding="utf-8",
+    )
+    git("commit", "-am", "delist acme r1")
+    assert check_market_pr(repo, base_ref="main")["delisted_artifacts"] == 1
+
+    git("checkout", "-b", "acme-new-r2", "main")
+    acme_r2 = repo / "artifacts" / "acme" / "acme.device.pump" / "r2"
+    acme_r2.mkdir(parents=True)
+    r2_meta_text = (
+        (acme_r1 / "meta.yaml")
+        .read_text(encoding="utf-8")
+        .replace("revision: 1", "revision: 2")
+        .replace("delisted: true", "delisted: false")
+    )
+    (acme_r2 / "meta.yaml").write_text(r2_meta_text, encoding="utf-8")
+    (acme_r2 / "acme.device.pump.device.yaml").write_text(
+        (acme_r1 / "acme.device.pump.device.yaml").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    (acme_r2 / "README.md").write_text("# ACME Pump r2\n", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-m", "submit acme r2 while suspended")
+    with pytest.raises(MarketValidationError, match="explicit status='active'"):
+        check_market_pr(repo, base_ref="main")
