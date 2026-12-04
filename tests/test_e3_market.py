@@ -968,3 +968,135 @@ def test_incremental_base_ref_real_git_repo(official_market: Path, tmp_path: Pat
     git("commit", "-m", "submit acme r2 while suspended")
     with pytest.raises(MarketValidationError, match="explicit status='active'"):
         check_market_pr(repo, base_ref="main")
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git CLI not installed in container")
+def test_pr_immutability_and_submission_ownership_real_git_repo(
+    official_market: Path, tmp_path: Path
+) -> None:
+    """Real git verification of published-version immutability, registry diff guards,
+    and pre-merge maintainer ownership re-checks against main."""
+    repo = _copy_market(official_market, tmp_path / "immutability_git_market")
+    seed_dev_dir = official_market / "artifacts" / "ies" / "ies.device.solar_pv_sample" / "r1"
+    seed_meta_text = (seed_dev_dir / "meta.yaml").read_text(encoding="utf-8")
+    seed_yaml_text = (seed_dev_dir / "ies.device.solar_pv_sample.device.yaml").read_text(
+        encoding="utf-8"
+    )
+
+    def _make_sub_body(publisher: str, artifact_id: str, revision: int, email: str) -> str:
+        payload = {
+            "schema": "ies.market-submission",
+            "schema_version": "1.0.0",
+            "kind": "device_model",
+            "artifact_id": artifact_id,
+            "publisher": publisher,
+            "revision": revision,
+            "maintainer_email": email,
+            "package_filename": f"{artifact_id}.device.yaml",
+            "sha256": "0" * 64,
+        }
+        return f"Automated submission.\n\n```json\n{json.dumps(payload, indent=2)}\n```\n"
+
+    (repo / "publishers.yaml").write_text(
+        'schema: ies.publishers\nschema_version: "1.0.0"\n'
+        'publishers:\n  acme:\n    email: "old@acme.org"\n    status: active\n',
+        encoding="utf-8",
+    )
+    acme_r1 = repo / "artifacts" / "acme" / "acme.device.pump" / "r1"
+    acme_r1.mkdir(parents=True)
+    r1_meta = seed_meta_text.replace("ies.device.solar_pv_sample", "acme.device.pump").replace(
+        "publisher: ies", "publisher: acme"
+    )
+    r1_yaml = seed_yaml_text.replace("ies.device.solar_pv_sample", "acme.device.pump")
+    (acme_r1 / "meta.yaml").write_text(r1_meta, encoding="utf-8")
+    (acme_r1 / "acme.device.pump.device.yaml").write_text(r1_yaml, encoding="utf-8")
+    (acme_r1 / "README.md").write_text("# ACME Pump r1\n", encoding="utf-8")
+
+    def git(*args: str) -> None:
+        proc = subprocess.run(
+            ["git", "-C", str(repo), *args], capture_output=True, text=True, check=False
+        )
+        assert proc.returncode == 0, f"git {args} failed: {proc.stderr}"
+
+    git("init", "-b", "main")
+    git("config", "user.email", "ci@ies.local")
+    git("config", "user.name", "CI")
+    git("add", ".")
+    git("commit", "-m", "initial")
+
+    git("checkout", "-b", "edit-published-r1", "main")
+    (acme_r1 / "README.md").write_text("# Mutated r1\n", encoding="utf-8")
+    git("commit", "-am", "mutate published r1")
+    with pytest.raises(MarketValidationError, match="immutable"):
+        check_market_pr(repo, base_ref="main")
+
+    git("checkout", "-b", "delete-published-r1", "main")
+    shutil.rmtree(acme_r1)
+    git("add", "-A")
+    git("commit", "-m", "delete published r1")
+    with pytest.raises(MarketValidationError, match="immutable"):
+        check_market_pr(repo, base_ref="main")
+
+    git("checkout", "-b", "submit/acme.device.pump-r2", "main")
+    acme_r2 = repo / "artifacts" / "acme" / "acme.device.pump" / "r2"
+    acme_r2.mkdir(parents=True)
+    (acme_r2 / "meta.yaml").write_text(
+        r1_meta.replace("revision: 1", "revision: 2"), encoding="utf-8"
+    )
+    (acme_r2 / "acme.device.pump.device.yaml").write_text(r1_yaml, encoding="utf-8")
+    (acme_r2 / "README.md").write_text("# ACME Pump r2\n", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-m", "submit acme r2")
+    body_old = _make_sub_body("acme", "acme.device.pump", 2, "old@acme.org")
+    assert (
+        check_market_pr(
+            repo,
+            base_ref="main",
+            pr_head_ref="submit/acme.device.pump-r2",
+            pr_body=body_old,
+        )["ok"]
+        is True
+    )
+
+    git("checkout", "main")
+    (repo / "publishers.yaml").write_text(
+        'schema: ies.publishers\nschema_version: "1.0.0"\n'
+        'publishers:\n  acme:\n    email: "new@acme.org"\n    status: active\n',
+        encoding="utf-8",
+    )
+    git("commit", "-am", "handover acme to new@acme.org")
+
+    git("checkout", "submit/acme.device.pump-r2")
+    git("merge", "--no-edit", "main")
+    with pytest.raises(MarketValidationError, match="does not match current maintainer"):
+        check_market_pr(
+            repo,
+            base_ref="main",
+            pr_head_ref="submit/acme.device.pump-r2",
+            pr_body=body_old,
+        )
+
+    body_new = _make_sub_body("acme", "acme.device.pump", 2, "new@acme.org")
+    assert (
+        check_market_pr(
+            repo,
+            base_ref="main",
+            pr_head_ref="submit/acme.device.pump-r2",
+            pr_body=body_new,
+        )["ok"]
+        is True
+    )
+
+    (repo / "publishers.yaml").write_text(
+        'schema: ies.publishers\nschema_version: "1.0.0"\n'
+        'publishers:\n  acme:\n    email: "hijack@acme.org"\n    status: active\n',
+        encoding="utf-8",
+    )
+    git("commit", "-am", "try editing publishers.yaml")
+    with pytest.raises(MarketValidationError, match="cannot modify publishers.yaml"):
+        check_market_pr(
+            repo,
+            base_ref="main",
+            pr_head_ref="submit/acme.device.pump-r2",
+            pr_body=body_new,
+        )
