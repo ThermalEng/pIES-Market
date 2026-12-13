@@ -29,6 +29,7 @@ jobs:
         with:
           path: market
           fetch-depth: 0
+      - uses: ./market/.github/actions/checkout-contracts
 
       - name: Build plugin runtime base image
         run: docker build -f docker/Dockerfile.plugin-base -t "$PIES_PLUGIN_BASE_IMAGE" docker
@@ -50,6 +51,8 @@ jobs:
           docker run --rm \
             -v "$(command -v docker):/usr/local/bin/docker:ro" \
             -v /var/run/docker.sock:/var/run/docker.sock \
+            --mount "type=bind,src=$GITHUB_WORKSPACE/pies/contracts,dst=/opt/pies/contracts,readonly" \
+            -e PYTHONPATH=/opt/pies \
             -v "$PWD:/src/market:ro" \
             -v "$MKT_WORK:/mkt-work" \
             -e PIES_TEST_CONTAINER_ROOT=/mkt-work \

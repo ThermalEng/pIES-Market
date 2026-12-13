@@ -1,0 +1,19 @@
+name: Checkout pIES contracts
+description: Use the same pinned public contracts for PR validation and Pages builds.
+runs:
+  using: composite
+  steps:
+    - id: pin
+      shell: bash
+      run: |
+        ref=$(cat "$GITHUB_WORKSPACE/market/contracts.ref")
+        [[ "$ref" =~ ^[0-9a-f]{40}$ ]]
+        echo "ref=$ref" >> "$GITHUB_OUTPUT"
+    - uses: actions/checkout@v4
+      with:
+        repository: ThermalEng/pIES
+        ref: ${{ steps.pin.outputs.ref }}
+        path: pies
+        sparse-checkout: /contracts/
+        sparse-checkout-cone-mode: false
+        persist-credentials: false

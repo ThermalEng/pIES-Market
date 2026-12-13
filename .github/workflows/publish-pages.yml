@@ -24,11 +24,14 @@ jobs:
       - uses: actions/checkout@v4
         with:
           path: market
+      - uses: ./market/.github/actions/checkout-contracts
 
       - name: Build dist index and packages in Docker
         run: |
           mkdir -p dist
           docker run --rm \
+            --mount "type=bind,src=$GITHUB_WORKSPACE/pies/contracts,dst=/opt/pies/contracts,readonly" \
+            -e PYTHONPATH=/opt/pies \
             -v "$PWD:/src/market:ro" \
             -v "$PWD/dist:/dist" \
             python:3.12-slim \
