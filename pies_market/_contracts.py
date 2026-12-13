@@ -12,6 +12,7 @@ import math
 import os
 import re
 import stat
+import xml.etree.ElementTree as ET
 import zipfile
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -22,7 +23,7 @@ from typing import Any
 import yaml
 from jsonschema import Draft202012Validator
 
-CURRENT_PIES_VERSION = "1.7.0"
+CURRENT_PIES_VERSION = "1.9.0"
 MARKET_INDEX_SCHEMA = "ies.market-index"
 MARKET_INDEX_VERSION = "1.0.0"
 MARKET_SUBMISSION_SCHEMA = "ies.market-submission"
@@ -33,6 +34,28 @@ PLUGIN_KINDS: tuple[str, ...] = ("predictor", "generator", "solver", "evaluator"
 _FORBIDDEN_FILES = frozenset({"Dockerfile", ".dockerignore"})
 _COPY_IGNORE_DIRS = frozenset({"__pycache__", ".git", ".pytest_cache"})
 _COPY_IGNORE_SUFFIXES = frozenset({".pyc", ".pyo"})
+
+MAX_DOC_BYTES = 256 * 1024
+MAX_MEDIA_FILES = 10
+MAX_DEVICE_PACKAGE_ENTRIES = 200
+MAX_DEVICE_PACKAGE_BYTES = 64 * 1024 * 1024
+MAX_MEDIA_FILE_BYTES = 1024 * 1024
+MEDIA_EXT_TO_TYPE: dict[str, str] = {
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+}
+OPTIONAL_DOC_FILENAMES: dict[str, str] = {
+    "readme_en": "README.md",
+    "readme_zh": "README.zh-CN.md",
+    "changelog_en": "CHANGELOG.md",
+    "changelog_zh": "CHANGELOG.zh-CN.md",
+}
+_SVG_PRE_PARSE_RE = re.compile(r"<!\s*(?:DOCTYPE|ENTITY)\b", re.IGNORECASE)
+_SVG_UNSAFE_URI_RE = re.compile(r"(?:javascript:|data\s*:\s*text/html)", re.IGNORECASE)
+_SVG_FORBIDDEN_TAGS = frozenset({"script", "foreignobject"})
 
 _SEMVER_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
 _CLAUSE_RE = re.compile(r"^(>=|<=|>|<|==|!=)?\s*(\d+\.\d+\.\d+)$")
@@ -132,6 +155,110 @@ def check_relative_path(raw: object, field_name: str) -> str:
     if p.is_absolute() or any(part in ("", ".", "..") for part in p.parts):
         raise MarketError(f"{field_name} must not escape root: {raw!r}")
     return p.as_posix()
+
+
+def validate_safe_svg(raw_bytes: bytes, *, label: str = "svg") -> None:
+    """Validate UTF-8 well-formed `<svg>` without scripts, event handlers, entities, or HTML."""
+    try:
+        text = raw_bytes.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise MarketError(f"{label} must be valid UTF-8: {exc}") from exc
+    if _SVG_PRE_PARSE_RE.search(text):
+        raise MarketError(f"{label} contains forbidden active/scriptable SVG content")
+    try:
+        root = ET.fromstring(text)
+    except ET.ParseError as exc:
+        raise MarketError(f"{label} is not valid XML: {exc}") from exc
+    tag = root.tag.rsplit("}", 1)[-1].lower()
+    if tag != "svg":
+        raise MarketError(f"{label} root element must be <svg>, got {tag!r}")
+    for elem in root.iter():
+        local_tag = elem.tag.rsplit("}", 1)[-1].lower()
+        if local_tag in _SVG_FORBIDDEN_TAGS:
+            raise MarketError(f"{label} contains forbidden active/scriptable SVG content: <{local_tag}>")
+        for attr_name, attr_val in elem.attrib.items():
+            local_attr = attr_name.rsplit("}", 1)[-1].lower()
+            if local_attr.startswith("on"):
+                raise MarketError(f"{label} contains forbidden active/scriptable SVG content: {local_attr}")
+            cleaned_val = re.sub(r"[\s\x00-\x1f]+", "", attr_val)
+            if _SVG_UNSAFE_URI_RE.search(cleaned_val):
+                raise MarketError(f"{label} contains forbidden active/scriptable SVG content")
+
+
+def validate_doc_bytes(raw_bytes: bytes, *, label: str) -> str:
+    if len(raw_bytes) > MAX_DOC_BYTES:
+        raise MarketError(f"{label} exceeds {MAX_DOC_BYTES} bytes limit")
+    try:
+        return raw_bytes.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise MarketError(f"{label} must be valid UTF-8: {exc}") from exc
+
+
+def validate_media_entry(rel_path: str, raw_bytes: bytes) -> tuple[str, str]:
+    norm = check_relative_path(rel_path, "media_path")
+    if not norm.startswith("assets/"):
+        raise MarketError(f"Media file must live under assets/: {norm!r}")
+    sub_rel = norm[len("assets/") :]
+    ext = PurePosixPath(norm).suffix.lower()
+    media_type = MEDIA_EXT_TO_TYPE.get(ext)
+    if media_type is None:
+        raise MarketError(f"Unsupported media extension under assets/: {norm!r}")
+    if len(raw_bytes) == 0 or len(raw_bytes) > MAX_MEDIA_FILE_BYTES:
+        raise MarketError(f"Media file {norm!r} size must be 1..{MAX_MEDIA_FILE_BYTES} bytes")
+    if media_type == "image/svg+xml":
+        validate_safe_svg(raw_bytes, label=norm)
+    return sub_rel, media_type
+
+
+def default_media_caption(sub_rel: str) -> dict[str, str]:
+    stem = PurePosixPath(sub_rel).stem.lower()
+    if stem == "overview":
+        return {"zh_cn": "结构与原理示意图", "en_us": "Overview Diagram"}
+    readable = PurePosixPath(sub_rel).stem.replace("_", " ").replace("-", " ").strip() or sub_rel
+    return {"zh_cn": f"配图：{readable}", "en_us": f"Illustration: {readable}"}
+
+
+def collect_dir_docs_and_media(
+    primary_dir: Path,
+    *,
+    fallback_dir: Path | None = None,
+) -> tuple[dict[str, Path], tuple[tuple[str, Path, str], ...]]:
+    """Discover and validate optional localized docs and `assets/*` images under a directory."""
+    docs: dict[str, Path] = {}
+    search_dirs = [primary_dir]
+    if fallback_dir is not None and fallback_dir != primary_dir:
+        search_dirs.append(fallback_dir)
+    for key, filename in OPTIONAL_DOC_FILENAMES.items():
+        for base in search_dirs:
+            cand = base / filename
+            if cand.is_file():
+                if cand.is_symlink():
+                    raise MarketError(f"Symlink forbidden for doc file: {cand}")
+                validate_doc_bytes(cand.read_bytes(), label=filename)
+                docs[key] = cand
+                break
+
+    media: list[tuple[str, Path, str]] = []
+    seen_sub: set[str] = set()
+    for base in search_dirs:
+        assets_dir = base / "assets"
+        if not assets_dir.exists():
+            continue
+        if assets_dir.is_symlink() or not assets_dir.is_dir():
+            raise MarketError(f"assets must be a regular directory: {assets_dir}")
+        for fp in sorted(assets_dir.rglob("*")):
+            if fp.is_symlink():
+                raise MarketError(f"Symlink forbidden under assets/: {fp}")
+            if fp.is_dir():
+                continue
+            rel = f"assets/{fp.relative_to(assets_dir).as_posix()}"
+            sub_rel, media_type = validate_media_entry(rel, fp.read_bytes())
+            if sub_rel not in seen_sub:
+                seen_sub.add(sub_rel)
+                media.append((sub_rel, fp, media_type))
+    if len(media) > MAX_MEDIA_FILES:
+        raise MarketError(f"Too many media files under assets/: {len(media)} > {MAX_MEDIA_FILES}")
+    return docs, tuple(media)
 
 
 def parse_semver(version: object) -> tuple[int, int, int]:
@@ -319,7 +446,7 @@ def validate_market_submission(data: Mapping[str, Any]) -> dict[str, Any]:
     filename = check_relative_path(doc["package_filename"], "package_filename")
     if "/" in filename:
         raise MarketError("package_filename must be a basename without directory separators")
-    expected_ext = ".device.yaml" if doc["kind"] == "device_model" else ".algorithm.zip"
+    expected_ext = ".device.zip" if doc["kind"] == "device_model" else ".algorithm.zip"
     if not filename.endswith(expected_ext):
         raise MarketError(
             f"package_filename {filename!r} must end with {expected_ext!r} for kind {doc['kind']!r}"
@@ -478,8 +605,29 @@ def validate_plugin_package(
     if path.is_dir():
         files, dirs = _scan_dir_files(path)
         manifest = load_plugin_manifest(path / "plugin.yaml", check_compat=True)
+        for doc_file in OPTIONAL_DOC_FILENAMES.values():
+            if doc_file in files:
+                validate_doc_bytes((path / doc_file).read_bytes(), label=doc_file)
+        media_count = 0
+        for rel in sorted(files):
+            if rel.startswith("assets/"):
+                media_count += 1
+                if media_count > MAX_MEDIA_FILES:
+                    raise MarketError(f"Too many media files under assets/: > {MAX_MEDIA_FILES}")
+                validate_media_entry(rel, (path / rel).read_bytes())
     elif path.is_file():
         manifest, files, dirs = _scan_zip_files(path)
+        with zipfile.ZipFile(path, "r") as zf:
+            for doc_file in OPTIONAL_DOC_FILENAMES.values():
+                if doc_file in files:
+                    validate_doc_bytes(zf.read(doc_file), label=doc_file)
+            media_count = 0
+            for rel in sorted(files):
+                if rel.startswith("assets/"):
+                    media_count += 1
+                    if media_count > MAX_MEDIA_FILES:
+                        raise MarketError(f"Too many media files under assets/: > {MAX_MEDIA_FILES}")
+                    validate_media_entry(rel, zf.read(rel))
     else:
         raise MarketError(f"Plugin package does not exist: {path}")
 
@@ -549,6 +697,87 @@ def validate_plugin_package(
     }
 
 
+def _write_deterministic_zip(dest: Path, rel_files: list[tuple[str, Path]]) -> dict[str, Any]:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    sorted_files = sorted(rel_files, key=lambda item: item[0])
+    with zipfile.ZipFile(dest, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+        for rel_posix, fp in sorted_files:
+            zinfo = zipfile.ZipInfo(filename=rel_posix, date_time=_FIXED_ZIP_TIME)
+            zinfo.compress_type = zipfile.ZIP_DEFLATED
+            zinfo.external_attr = (0o100644 & 0xFFFF) << 16
+            zf.writestr(zinfo, fp.read_bytes())
+    raw = dest.read_bytes()
+    return {
+        "path": str(dest),
+        "sha256": hashlib.sha256(raw).hexdigest(),
+        "size_bytes": len(raw),
+    }
+
+
+def collect_dir_data_files(device_dir: Path) -> dict[str, bytes]:
+    """Collect regular `data/*.csv` files under a device directory."""
+    data_dir = device_dir / "data"
+    if not data_dir.exists():
+        return {}
+    if data_dir.is_symlink() or not data_dir.is_dir():
+        raise MarketError(f"data must be a regular directory: {data_dir}")
+    bundled: dict[str, bytes] = {}
+    for fp in sorted(data_dir.rglob("*")):
+        if fp.is_symlink():
+            raise MarketError(f"Symlink forbidden under data/: {fp}")
+        if fp.is_dir():
+            continue
+        rel = f"data/{fp.relative_to(data_dir).as_posix()}"
+        if not rel.endswith(".csv"):
+            raise MarketError(f"Only .csv files are allowed under data/: {rel!r}")
+        bundled[rel] = fp.read_bytes()
+    return bundled
+
+
+def pack_device_package(
+    source_dir: str | Path,
+    *,
+    device_id: str,
+    output_path: str | Path,
+) -> dict[str, Any]:
+    """Deterministically pack a validated device directory into `<id>-r<rev>.device.zip`."""
+    src = Path(source_dir)
+    if not src.is_dir():
+        raise MarketError(f"Device package directory does not exist: {src}")
+    rel_files: list[tuple[str, Path]] = []
+    yaml_name = f"{device_id}.device.yaml"
+    yaml_path = src / yaml_name
+    if not yaml_path.is_file() or yaml_path.is_symlink():
+        raise MarketError(f"Missing device YAML in {src}: {yaml_name}")
+    rel_files.append((yaml_name, yaml_path))
+    meta_path = src / "meta.yaml"
+    if meta_path.is_file() and not meta_path.is_symlink():
+        rel_files.append(("meta.yaml", meta_path))
+    for doc_name in OPTIONAL_DOC_FILENAMES.values():
+        doc_path = src / doc_name
+        if doc_path.is_file() and not doc_path.is_symlink():
+            rel_files.append((doc_name, doc_path))
+    for sub_dir in ("assets", "data"):
+        root_sub = src / sub_dir
+        if not root_sub.is_dir():
+            continue
+        for fp in sorted(root_sub.rglob("*")):
+            if fp.is_symlink():
+                raise MarketError(f"Symlink forbidden in device package: {fp}")
+            if fp.is_file():
+                rel_files.append((f"{sub_dir}/{fp.relative_to(root_sub).as_posix()}", fp))
+    if len(rel_files) > MAX_DEVICE_PACKAGE_ENTRIES:
+        raise MarketError(
+            f"Device package exceeds max entries ({MAX_DEVICE_PACKAGE_ENTRIES}): {len(rel_files)}"
+        )
+    total_bytes = sum(fp.stat().st_size for _, fp in rel_files)
+    if total_bytes > MAX_DEVICE_PACKAGE_BYTES:
+        raise MarketError(
+            f"Device package exceeds max uncompressed size ({MAX_DEVICE_PACKAGE_BYTES} bytes): {total_bytes}"
+        )
+    return _write_deterministic_zip(Path(output_path), rel_files)
+
+
 def pack_plugin_package(
     source_dir: str | Path,
     *,
@@ -560,7 +789,6 @@ def pack_plugin_package(
     if run_validate:
         validate_plugin_package(src, run_tests=False, require_market_fields=require_market_fields)
     dest = Path(output_path)
-    dest.parent.mkdir(parents=True, exist_ok=True)
 
     rel_files: list[tuple[str, Path]] = []
     for dirpath, dirnames, filenames in os.walk(src, topdown=True, followlinks=False):
@@ -573,21 +801,7 @@ def pack_plugin_package(
                 continue
             rel_posix = (rel / fname).as_posix() if rel != Path(".") else fname
             rel_files.append((rel_posix, fp))
-    rel_files.sort(key=lambda item: item[0])
-
-    with zipfile.ZipFile(dest, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
-        for rel_posix, fp in rel_files:
-            zinfo = zipfile.ZipInfo(filename=rel_posix, date_time=_FIXED_ZIP_TIME)
-            zinfo.compress_type = zipfile.ZIP_DEFLATED
-            zinfo.external_attr = (0o100644 & 0xFFFF) << 16
-            zf.writestr(zinfo, fp.read_bytes())
-
-    raw = dest.read_bytes()
-    return {
-        "path": str(dest),
-        "sha256": hashlib.sha256(raw).hexdigest(),
-        "size_bytes": len(raw),
-    }
+    return _write_deterministic_zip(dest, rel_files)
 
 
 def validate_stage_outputs(
