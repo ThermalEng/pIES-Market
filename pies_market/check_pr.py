@@ -439,10 +439,6 @@ def _analyze_pr_diff(
     active_required: set[Path] = set()
     for rel_ver_dir, changes in grouped.items():
         publisher = rel_ver_dir.split("/")[1]
-        # Temporary cutover exemption for 1.7.0 -> 1.9.0 legacy r2 pruning;
-        # removed in immediate follow-up PR once main is on 1.9.0.
-        if publisher == "ies":
-            continue
         rel_meta = f"{rel_ver_dir}/meta.yaml"
         is_delist_only = (
             len(changes) == 1

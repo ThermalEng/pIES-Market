@@ -91,7 +91,6 @@ def test_device_equation_grammar_cycle_and_package_limits(tmp_path: Path) -> Non
         pack_device_package(dev_dir, device_id="ies.device.heat_pump", output_path=tmp_path / "out.zip")
 
 
-@pytest.mark.skip(reason="Re-enabled in follow-up PR once 1.9.0 cutover merges into main")
 def test_official_immutability_in_check_pr_and_export(tmp_path: Path) -> None:
     """P1: Official ies.* published versions are immutable in both check_pr and export_official."""
     repo = _copy_market(tmp_path / "official_immut_git")
