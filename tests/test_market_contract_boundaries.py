@@ -27,7 +27,11 @@ MARKET_ROOT = Path(__file__).resolve().parents[1]
 
 
 def _copy_market(dest: Path) -> Path:
-    return shutil.copytree(MARKET_ROOT, dest, ignore=shutil.ignore_patterns("dist", "__pycache__"))
+    return shutil.copytree(
+        MARKET_ROOT,
+        dest,
+        ignore=shutil.ignore_patterns(".git", "dist", "__pycache__", ".pytest_cache", ".ruff_cache"),
+    )
 
 
 def test_device_equation_grammar_cycle_and_package_limits(tmp_path: Path) -> None:
