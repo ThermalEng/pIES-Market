@@ -477,6 +477,49 @@ def test_docker_selftest_builds_requirements_sets_limits_and_cleans_on_timeout(
     assert rmi_cmds == [["docker", "rmi", "-f", ephemeral_tag]]
 
 
+def test_plugin_delivery_entry_limit_for_directory_and_prebuilt_zip(tmp_path: Path) -> None:
+    """PR checks and publishing must both enforce the installer's 1,000-entry limit."""
+    root = tmp_path / "market"
+    artifact = Path("artifacts/ies/ies.predictor.naive/1.0.0")
+    release = root / artifact
+    shutil.copytree(MARKET_ROOT / artifact, release)
+    shutil.copyfile(MARKET_ROOT / "publishers.yaml", root / "publishers.yaml")
+    plugin = release / "plugin"
+    dist = tmp_path / "dist"
+    initial = build_market_index(root, dist)["artifacts"][0]
+    package = dist / initial["url"]
+    with zipfile.ZipFile(package) as zf:
+        remaining = 1000 - len(zf.infolist())
+    tables = plugin / "tables"
+    tables.mkdir()
+    for i in range(remaining):
+        (tables / f"{i}.txt").write_bytes(b"1")
+
+    check_market_pr(root)
+    build_market_index(root, dist)
+    archive = tmp_path / package.name
+    shutil.copyfile(package, archive)
+
+    def reject_overflow() -> None:
+        with pytest.raises(MarketError, match="1001.*1000"):
+            check_market_pr(root)
+        with pytest.raises(MarketError, match="1001.*1000"):
+            build_market_index(root, dist)
+
+    (tables / "extra.txt").write_bytes(b"1")
+    reject_overflow()
+
+    plugin.rename(tmp_path / "original")
+    prebuilt = release / archive.name
+    archive.rename(prebuilt)
+    check_market_pr(root)
+    build_market_index(root, dist)
+    assert package.read_bytes() == prebuilt.read_bytes()
+    with zipfile.ZipFile(prebuilt, "a") as zf:
+        zf.writestr("tables/", b"")
+    reject_overflow()
+
+
 def test_build_index_deterministic_sha256_and_delisted_exclusion(tmp_path: Path) -> None:
     dist1 = tmp_path / "dist1"
     dist2 = tmp_path / "dist2"
