@@ -30,7 +30,7 @@ docker run --rm \
 
 This checkout includes 16 `r3` device packages and 10 plugin releases, including
 both `ies.generator.highs_milp@1.3.0` and `1.3.1`. See the
-[published index](https://thermaleng.github.io/pIES-Market/index.json) for live
+[published index](https://market.pies.maopao.fun/index.json) (portal: [market.pies.maopao.fun](https://market.pies.maopao.fun/), fallback mirror: [GitHub Pages](https://thermaleng.github.io/pIES-Market/index.json)) for live
 availability. The catalog is exported one-way from pIES.
 
 > Legacy 1.7.0 (`r2`) artifacts are preserved in Git history at commit `9ad26ed`.
