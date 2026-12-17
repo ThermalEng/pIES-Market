@@ -1,6 +1,6 @@
 # pIES Market (`ThermalEng/pIES-Market`)
 
-Standalone static public market for pIES device models (`ies.device-model@1.0.0`, `.device.zip` distribution) and algorithm plugins (`ies.algorithm-plugin@1.0.0`).
+Standalone static public market for [pIES](https://pies.maopao.fun/) device models (`ies.device-model@1.0.0`, `.device.zip` distribution) and algorithm plugins (`ies.algorithm-plugin@1.0.0`).
 
 - **Zero backend / database dependency**: uses only `PyYAML` and `jsonschema` against single-source `contracts/schemas/`.
 - **Publisher registry (`publishers.yaml`)**: binds community/vendor prefixes to verified public maintainer email addresses; official `ies.*` artifacts live under `artifacts/ies/...` and may optionally register a public `ies` contact entry in `publishers.yaml`.
