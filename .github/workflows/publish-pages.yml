@@ -49,6 +49,13 @@ jobs:
         with:
           path: market/dist
 
+      - name: Upload shared static market dist artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: market-dist
+          path: market/dist
+          retention-days: 7
+
   deploy:
     name: Deploy to GitHub Pages
     needs: build
@@ -63,3 +70,39 @@ jobs:
       - name: Deploy static site
         id: deployment
         uses: actions/deploy-pages@v4
+
+  deploy_edgeone:
+    name: Deploy to EdgeOne Makers
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: market-edgeone-production
+      cancel-in-progress: false
+    steps:
+      - name: Download shared static market dist artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: market-dist
+          path: dist
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Deploy identical dist to EdgeOne Makers
+        working-directory: .
+        env:
+          EDGEONE_API_TOKEN: ${{ secrets.EDGEONE_API_TOKEN }}
+        run: |
+          if [ -z "$EDGEONE_API_TOKEN" ]; then
+            echo "::error::Missing required secret EDGEONE_API_TOKEN"
+            exit 1
+          fi
+          npx --yes edgeone@1.7.10 makers deploy ./dist \
+            -n pies-market \
+            -t "$EDGEONE_API_TOKEN" \
+            -e production \
+            -a overseas
