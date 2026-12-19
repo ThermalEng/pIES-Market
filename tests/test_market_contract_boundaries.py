@@ -24,14 +24,24 @@ from pies_market._contracts import (
 )
 
 MARKET_ROOT = Path(__file__).resolve().parents[1]
+_EMPTY_PUBLISHERS_YAML = 'schema: ies.publishers\nschema_version: "1.0.0"\npublishers: {}\n'
 
 
 def _copy_market(dest: Path) -> Path:
-    return shutil.copytree(
-        MARKET_ROOT,
-        dest,
-        ignore=shutil.ignore_patterns(".git", "dist", "__pycache__", ".pytest_cache", ".ruff_cache"),
+    """Create an isolated official-seed copy unaffected by third-party submissions."""
+    dest.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(
+        MARKET_ROOT / "artifacts" / "ies",
+        dest / "artifacts" / "ies",
+        ignore=shutil.ignore_patterns("__pycache__", ".pytest_cache", ".ruff_cache"),
     )
+    shutil.copytree(
+        MARKET_ROOT / "site",
+        dest / "site",
+        ignore=shutil.ignore_patterns("__pycache__"),
+    )
+    (dest / "publishers.yaml").write_text(_EMPTY_PUBLISHERS_YAML, encoding="utf-8")
+    return dest
 
 
 def test_device_equation_grammar_cycle_and_package_limits(tmp_path: Path) -> None:
