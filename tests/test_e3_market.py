@@ -554,7 +554,9 @@ def test_build_index_deterministic_sha256_and_delisted_exclusion(
         check_version_constraint(CURRENT_PIES_VERSION, constraint, target_name="pies")
         assert constraint.endswith(",<3.0.0"), entry["id"]
         if entry["kind"] != "device_model":
-            manifest = official_market / "artifacts/ies" / entry["id"] / entry["version"] / "plugin/plugin.yaml"
+            manifest = (
+                official_market / "artifacts/ies" / entry["id"] / entry["version"] / "plugin/plugin.yaml"
+            )
             assert load_plugin_manifest(manifest)["compatibility"]["pies"] == constraint
         pkg_file = dist1 / entry["url"]
         assert pkg_file.is_file()
