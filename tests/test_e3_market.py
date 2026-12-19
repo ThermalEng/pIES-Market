@@ -67,8 +67,9 @@ def _run_plugin_cli(manifest_path: Path, work_in: Path, work_out: Path) -> subpr
         check=False,
     )
 
-MARKET_ROOT = Path(__file__).resolve().parents[1]
-PIES_MARKET_DIR = MARKET_ROOT / "pies_market"
+SOURCE_ROOT = Path(__file__).resolve().parents[1]
+PIES_MARKET_DIR = SOURCE_ROOT / "pies_market"
+_EMPTY_PUBLISHERS_YAML = 'schema: ies.publishers\nschema_version: "1.0.0"\npublishers: {}\n'
 
 _FORBIDDEN_MODULE_PREFIXES = (
     "iesplan",
@@ -82,15 +83,32 @@ _FORBIDDEN_MODULE_PREFIXES = (
 
 
 def _copy_market(dest: Path) -> Path:
-    return shutil.copytree(
-        MARKET_ROOT,
-        dest,
-        ignore=shutil.ignore_patterns(".git", "dist", "__pycache__", ".pytest_cache"),
+    """Create an isolated official-seed market copy unaffected by third-party submissions."""
+    dest.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(
+        SOURCE_ROOT / "artifacts" / "ies",
+        dest / "artifacts" / "ies",
+        ignore=shutil.ignore_patterns("__pycache__", ".pytest_cache"),
     )
+    shutil.copytree(
+        SOURCE_ROOT / "site",
+        dest / "site",
+        ignore=shutil.ignore_patterns("__pycache__"),
+    )
+    (dest / "publishers.yaml").write_text(_EMPTY_PUBLISHERS_YAML, encoding="utf-8")
+    return dest
 
 
-def test_publishers_registry_public_email_and_reserved_rules(tmp_path: Path) -> None:
-    pub_file = MARKET_ROOT / "publishers.yaml"
+@pytest.fixture(scope="module")
+def official_market(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Isolated official-only market tree for deterministic seed-catalog assertions."""
+    return _copy_market(tmp_path_factory.mktemp("official_market"))
+
+
+def test_publishers_registry_public_email_and_reserved_rules(
+    official_market: Path, tmp_path: Path
+) -> None:
+    pub_file = official_market / "publishers.yaml"
     doc = load_strict_yaml(pub_file, label="publishers.yaml")
     validated = validate_publishers_registry(doc)
     assert validated["schema"] == "ies.publishers"
@@ -135,15 +153,17 @@ def test_publishers_registry_public_email_and_reserved_rules(tmp_path: Path) -> 
         check_market_pr(bad_upper)
 
 
-def test_seed_market_pr_check_and_publisher_ownership_rules(tmp_path: Path) -> None:
-    res = check_market_pr(MARKET_ROOT, docker_selftest=False)
+def test_seed_market_pr_check_and_publisher_ownership_rules(
+    official_market: Path, tmp_path: Path
+) -> None:
+    res = check_market_pr(official_market, docker_selftest=False)
     assert res["ok"] is True
     assert res["artifacts_checked"] == 28
     assert res["active_artifacts"] == 28
     assert res["delisted_artifacts"] == 0
     assert res["docker_tests_run"] == 0
 
-    seed_dev_dir = MARKET_ROOT / "artifacts" / "ies" / "ies.device.solar_pv_sample" / "r3"
+    seed_dev_dir = SOURCE_ROOT / "artifacts" / "ies" / "ies.device.solar_pv_sample" / "r3"
     seed_meta_text = (seed_dev_dir / "meta.yaml").read_text(encoding="utf-8").replace(
         "revision: 3", "revision: 1"
     )
@@ -271,7 +291,7 @@ def test_static_check_never_executes_untrusted_plugin_code(tmp_path: Path) -> No
 
 def test_device_validator_ast_equations_and_forbidden_fields() -> None:
     seed_dev = (
-        MARKET_ROOT / "artifacts/ies/ies.device.solar_pv_sample/r3/ies.device.solar_pv_sample.device.yaml"
+        SOURCE_ROOT / "artifacts/ies/ies.device.solar_pv_sample/r3/ies.device.solar_pv_sample.device.yaml"
     )
     parsed = validate_device_model_file(seed_dev, allow_user_namespace=False)
     assert parsed["device"]["id"] == "ies.device.solar_pv_sample"
@@ -479,13 +499,15 @@ def test_docker_selftest_builds_requirements_sets_limits_and_cleans_on_timeout(
     assert rmi_cmds == [["docker", "rmi", "-f", ephemeral_tag]]
 
 
-def test_build_index_deterministic_sha256_and_delisted_exclusion(tmp_path: Path) -> None:
+def test_build_index_deterministic_sha256_and_delisted_exclusion(
+    official_market: Path, tmp_path: Path
+) -> None:
     dist1 = tmp_path / "dist1"
     dist2 = tmp_path / "dist2"
     ts = "2026-11-28T00:00:00Z"
 
-    idx1 = build_market_index(MARKET_ROOT, dist1, generated_at=ts)
-    idx2 = build_market_index(MARKET_ROOT, dist2, generated_at=ts)
+    idx1 = build_market_index(official_market, dist1, generated_at=ts)
+    idx2 = build_market_index(official_market, dist2, generated_at=ts)
 
     assert validate_market_index(idx1) == idx2
     assert (dist1 / "index.json").read_bytes() == (dist2 / "index.json").read_bytes()
@@ -532,7 +554,7 @@ def test_build_index_deterministic_sha256_and_delisted_exclusion(tmp_path: Path)
         check_version_constraint(CURRENT_PIES_VERSION, constraint, target_name="pies")
         assert constraint.endswith(",<3.0.0"), entry["id"]
         if entry["kind"] != "device_model":
-            manifest = MARKET_ROOT / "artifacts/ies" / entry["id"] / entry["version"] / "plugin/plugin.yaml"
+            manifest = official_market / "artifacts/ies" / entry["id"] / entry["version"] / "plugin/plugin.yaml"
             assert load_plugin_manifest(manifest)["compatibility"]["pies"] == constraint
         pkg_file = dist1 / entry["url"]
         assert pkg_file.is_file()
@@ -581,9 +603,9 @@ def test_zero_iesplan_backend_imports() -> None:
                 assert root not in _FORBIDDEN_MODULE_PREFIXES, f"{py_file} imports {node.module}"
 
 
-def test_cli_check_pr_and_build_index(tmp_path: Path) -> None:
+def test_cli_check_pr_and_build_index(official_market: Path, tmp_path: Path) -> None:
     chk = subprocess.run(
-        [sys.executable, "-m", "pies_market.check_pr", "--market-root", str(MARKET_ROOT), "--json"],
+        [sys.executable, "-m", "pies_market.check_pr", "--market-root", str(official_market), "--json"],
         capture_output=True,
         text=True,
         check=False,
@@ -598,7 +620,7 @@ def test_cli_check_pr_and_build_index(tmp_path: Path) -> None:
             "-m",
             "pies_market.build_index",
             "--market-root",
-            str(MARKET_ROOT),
+            str(official_market),
             "--out-dir",
             str(out_dir),
             "--generated-at",
@@ -618,8 +640,8 @@ def test_cli_check_pr_and_build_index(tmp_path: Path) -> None:
     os.environ.get("PIES_RUN_DOCKER_TESTS") != "1",
     reason="Real Docker --network=none self-test requires PIES_RUN_DOCKER_TESTS=1",
 )
-def test_real_docker_network_none_selftest(tmp_path: Path) -> None:
-    summary = check_market_pr(MARKET_ROOT, docker_selftest=True)
+def test_real_docker_network_none_selftest(official_market: Path, tmp_path: Path) -> None:
+    summary = check_market_pr(official_market, docker_selftest=True)
     assert summary["ok"] is True
     assert summary["docker_tests_run"] == 13
 
@@ -642,7 +664,7 @@ def test_real_docker_network_none_selftest(tmp_path: Path) -> None:
 def test_reference_plugin_boundary_and_clean_fixture_paths(tmp_path: Path) -> None:
     # 1) Never place fixtures under 'data/' inside plugin artifacts;
     #    device_model r3 packages may bundle device_id-free seed CSVs under r3/data/
-    data_dirs = [p for p in (MARKET_ROOT / "artifacts").rglob("data") if p.is_dir()]
+    data_dirs = [p for p in (SOURCE_ROOT / "artifacts").rglob("data") if p.is_dir()]
     assert [p for p in data_dirs if "plugin" in p.parts] == []
     for data_dir in data_dirs:
         for csv_file in data_dir.rglob("*.csv"):
@@ -650,7 +672,7 @@ def test_reference_plugin_boundary_and_clean_fixture_paths(tmp_path: Path) -> No
 
     # 2) economic_dispatch rejects raw frozen_series_inputs and detects roles from inline interfaces
     # independently of source_prototype
-    algo_manifest = MARKET_ROOT / "artifacts/ies/ies.algorithm.economic_dispatch/1.1.0/plugin/plugin.yaml"
+    algo_manifest = SOURCE_ROOT / "artifacts/ies/ies.algorithm.economic_dispatch/1.1.0/plugin/plugin.yaml"
     bad_in = tmp_path / "algo_bad_in"
     bad_in.mkdir()
     (bad_in / "request.json").write_text(json.dumps({"parameters": {}}), encoding="utf-8")
@@ -918,7 +940,7 @@ def test_reference_plugin_boundary_and_clean_fixture_paths(tmp_path: Path) -> No
     )
 
     # 3) carbon_reliability ignores arbitrary instance-name substrings & reports null when no demand bound
-    eval_manifest = MARKET_ROOT / "artifacts/ies/ies.evaluator.carbon_reliability/1.1.0/plugin/plugin.yaml"
+    eval_manifest = SOURCE_ROOT / "artifacts/ies/ies.evaluator.carbon_reliability/1.1.0/plugin/plugin.yaml"
     eval_in = tmp_path / "eval_unbound_in"
     eval_in.mkdir()
     (eval_in / "request.json").write_text(json.dumps({"parameters": {}}), encoding="utf-8")
@@ -976,8 +998,8 @@ def test_official_suite_bundle_and_export_and_inject_guard(tmp_path: Path) -> No
     # 1) Offline official suite bundle is deterministic and self-contained (injects _ies_shared/)
     suite1 = tmp_path / "suite1"
     suite2 = tmp_path / "suite2"
-    m1 = build_official_suite_bundle(MARKET_ROOT, suite1)
-    m2 = build_official_suite_bundle(MARKET_ROOT, suite2)
+    m1 = build_official_suite_bundle(SOURCE_ROOT, suite1)
+    m2 = build_official_suite_bundle(SOURCE_ROOT, suite2)
     assert m1 == m2
     expected_suite_ids = set(OFFICIAL_STAGE_PLUGIN_IDS + OFFICIAL_DEVICE_MODEL_IDS)
     assert {item["id"] for item in m1["artifacts"]} == expected_suite_ids
@@ -998,7 +1020,7 @@ def test_official_suite_bundle_and_export_and_inject_guard(tmp_path: Path) -> No
     # 2) One-way export produces a standalone market repo with no official_inject.yaml
     #    and preserves existing community publisher directories untouched
     target_repo = tmp_path / "standalone_market"
-    summary = export_official_artifacts(MARKET_ROOT, target_repo, verify=True, docker_selftest=False)
+    summary = export_official_artifacts(SOURCE_ROOT, target_repo, verify=True, docker_selftest=False)
     assert summary["ok"] is True
     assert summary["exported_count"] == 28
     assert list((target_repo / "artifacts" / "ies").rglob("official_inject.yaml")) == []
@@ -1016,7 +1038,7 @@ def test_official_suite_bundle_and_export_and_inject_guard(tmp_path: Path) -> No
     prior_release.mkdir()
     prior_marker = prior_release / "README.md"
     prior_marker.write_text("previous revision\n", encoding="utf-8")
-    summary2 = export_official_artifacts(MARKET_ROOT, target_repo, verify=False, docker_selftest=False)
+    summary2 = export_official_artifacts(SOURCE_ROOT, target_repo, verify=False, docker_selftest=False)
     assert summary2["ok"] is True
     assert keep_marker.read_text(encoding="utf-8") == "community-preserved\n"
     assert prior_marker.read_text(encoding="utf-8") == "previous revision\n"
@@ -1117,7 +1139,7 @@ def test_incremental_base_ref_decouples_suspended_publisher_and_delisted(
     """PR check with --base-ref blocks new/edited artifacts by suspended publishers,
     while allowing admin PRs that only edit publishers.yaml or set delisted: true."""
     repo = _copy_market(tmp_path / "git_market")
-    seed_dev_dir = MARKET_ROOT / "artifacts" / "ies" / "ies.device.solar_pv_sample" / "r3"
+    seed_dev_dir = SOURCE_ROOT / "artifacts" / "ies" / "ies.device.solar_pv_sample" / "r3"
     seed_meta_text = (seed_dev_dir / "meta.yaml").read_text(encoding="utf-8").replace(
         "revision: 3", "revision: 1"
     )
@@ -1204,7 +1226,7 @@ def test_incremental_base_ref_decouples_suspended_publisher_and_delisted(
 def test_incremental_base_ref_real_git_repo(tmp_path: Path) -> None:
     """Real git CLI end-to-end verification of `--base-ref` diff & `git show` behavior."""
     repo = _copy_market(tmp_path / "real_git_market")
-    seed_dev_dir = MARKET_ROOT / "artifacts" / "ies" / "ies.device.solar_pv_sample" / "r3"
+    seed_dev_dir = SOURCE_ROOT / "artifacts" / "ies" / "ies.device.solar_pv_sample" / "r3"
     seed_meta_text = (seed_dev_dir / "meta.yaml").read_text(encoding="utf-8").replace(
         "revision: 3", "revision: 1"
     )
@@ -1288,7 +1310,7 @@ def test_pr_immutability_and_submission_ownership_real_git_repo(tmp_path: Path) 
     """Real git verification of published-version immutability, registry diff guards,
     and pre-merge maintainer ownership re-checks against main."""
     repo = _copy_market(tmp_path / "immutability_git_market")
-    seed_dev_dir = MARKET_ROOT / "artifacts" / "ies" / "ies.device.solar_pv_sample" / "r3"
+    seed_dev_dir = SOURCE_ROOT / "artifacts" / "ies" / "ies.device.solar_pv_sample" / "r3"
     seed_meta_text = (seed_dev_dir / "meta.yaml").read_text(encoding="utf-8").replace(
         "revision: 3", "revision: 1"
     )
@@ -1470,12 +1492,14 @@ def test_pr_immutability_and_submission_ownership_real_git_repo(tmp_path: Path) 
         )
 
 
-def test_official_artifacts_bilingual_docs_media_and_unsafe_svg_rejection(tmp_path: Path) -> None:
+def test_official_artifacts_bilingual_docs_media_and_unsafe_svg_rejection(
+    official_market: Path, tmp_path: Path
+) -> None:
     from pies_market._contracts import validate_plugin_package
     from pies_market.official_suite import build_official_suite_bundle
 
     dist = tmp_path / "dist_media"
-    idx = build_market_index(MARKET_ROOT, dist, generated_at="2026-12-12T00:00:00Z")
+    idx = build_market_index(official_market, dist, generated_at="2026-12-12T00:00:00Z")
     validate_market_index(idx)
     assert len(idx["artifacts"]) == 28
     for entry in idx["artifacts"]:
@@ -1489,7 +1513,7 @@ def test_official_artifacts_bilingual_docs_media_and_unsafe_svg_rejection(tmp_pa
         assert (dist / media[0]["url"]).is_file()
 
     suite_dir = tmp_path / "suite_docs"
-    manifest = build_official_suite_bundle(MARKET_ROOT, suite_dir)
+    manifest = build_official_suite_bundle(SOURCE_ROOT, suite_dir)
     assert len(manifest["artifacts"]) == 19
     for item in manifest["artifacts"]:
         docs = item["docs"]
@@ -1549,7 +1573,7 @@ def test_official_artifacts_bilingual_docs_media_and_unsafe_svg_rejection(tmp_pa
 def test_generator_output_contract_rejects_bad_rows(tmp_path, slug, schema, bad_row, reason):
     from pies_market._contracts import validate_stage_outputs
 
-    plugin = MARKET_ROOT / "artifacts/ies" / f"ies.data_generator.{slug}" / "1.0.0/plugin"
+    plugin = SOURCE_ROOT / "artifacts/ies" / f"ies.data_generator.{slug}" / "1.0.0/plugin"
     lines = (plugin / "tests/minimal/expected/output.csv").read_text(encoding="utf-8").splitlines()
     first = next(i for i, row in enumerate(lines) if row.startswith("0,"))
     lines[first] = bad_row
