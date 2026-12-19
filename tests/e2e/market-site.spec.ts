@@ -97,16 +97,51 @@ test.describe('pIES-Market static site', () => {
     const solarReleases = page.locator('.market-card[data-artifact-id="ies.device.solar_pv_sample"]')
     const carbonReleases = page.locator('.market-card[data-artifact-id="ies.evaluator.sample_carbon"]')
     const solarCard = solarReleases.filter({ has: page.getByText('r3', { exact: true }) })
-    const carbonCard = carbonReleases.filter({ has: page.getByText('v1.0.1', { exact: true }) })
+    const carbonCard = carbonReleases.filter({ has: page.getByText('v1.1.0', { exact: true }) })
     await expect(solarCard).toBeVisible()
     await expect(carbonCard).toBeVisible()
+    const summary = carbonCard.getByTestId('card-indicators-summary')
+    await expect(summary).toContainText('外购总电量 (kWh)')
+    await expect(solarCard.getByTestId('card-indicators-summary')).toHaveCount(0)
 
-    // 2. 中英文切换
-    await page.locator('#lang-en').click()
+    // 2. 顶栏导航与中英文切换
+    const header = page.getByRole('banner')
+    const nav = header.getByRole('navigation', { name: 'External links' })
+    const github = nav.getByRole('link', { name: 'GitHub', exact: true })
+    const languages = header.getByRole('group', { name: 'Language switch' })
+    const zh = languages.getByRole('button', { name: '中文' })
+    const en = languages.getByRole('button', { name: 'English' })
+    const expectHeader = async (lang: 'zh' | 'en') => {
+      const home = nav.getByRole('link', { name: lang === 'zh' ? 'pIES 官网' : 'pIES Website', exact: true })
+      await expect(home).toHaveAttribute('href', `https://pies.maopao.fun/${lang}/`)
+      await expect(github).toHaveAttribute('href', 'https://github.com/ThermalEng/pIES-Market')
+      for (const link of [home, github]) {
+        await expect(link).toBeVisible()
+        await expect(link).toHaveAttribute('target', '_blank')
+        await expect(link).toHaveAttribute('rel', /\bnoopener\b/)
+        await expect(link).toHaveAttribute('rel', /\bnoreferrer\b/)
+      }
+      await expect(zh).toHaveAttribute('aria-pressed', String(lang === 'zh'))
+      await expect(en).toHaveAttribute('aria-pressed', String(lang === 'en'))
+    }
+    await expectHeader('zh')
+    await page.keyboard.press('Tab')
+    await expect(nav.getByRole('link', { name: 'pIES 官网' })).toBeFocused()
+    await page.keyboard.press('Tab')
+    await expect(github).toBeFocused()
+    await en.click()
+    await expectHeader('en')
     await expect(page.locator('html')).toHaveAttribute('lang', 'en-US')
     await expect(solarCard.getByText('Device Model', { exact: true })).toBeVisible()
     await expect(carbonCard.getByText('Evaluator', { exact: true })).toBeVisible()
-    await page.locator('#lang-zh').click()
+    await expect(summary).toContainText('Total CO2 Emissions (tCO2)')
+    await carbonCard.locator('[data-action="details"]').click()
+    const indicators = page.locator('#modal-indicators')
+    await expect(indicators).toContainText('Declared Indicators')
+    await expect(indicators).toContainText('Total Grid Import Energy')
+    await page.locator('#modal-close').click()
+    await zh.click()
+    await expectHeader('zh')
     await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN')
     await expect(solarCard.getByText('设备模型', { exact: true })).toBeVisible()
 
@@ -129,6 +164,10 @@ test.describe('pIES-Market static site', () => {
     await expect(page.locator('#empty-box')).toBeVisible()
     await expect(page.locator('#status-alert')).toBeHidden()
 
+    await page.locator('#search-input').fill('total_grid_import_kwh')
+    await expect(page.locator('.market-card')).toHaveCount(1)
+    await expect(carbonCard).toBeVisible()
+
     await page.locator('#search-input').fill('')
     await expect(solarCard).toBeVisible()
     await expect(carbonCard).toBeVisible()
@@ -137,13 +176,20 @@ test.describe('pIES-Market static site', () => {
     const indexRes = await page.request.get(`${baseUrl}/index.json`)
     expect(indexRes.ok()).toBe(true)
     const indexJson = await indexRes.json()
-    const carbonEntry = indexJson.artifacts.find((a) => a.id === 'ies.evaluator.sample_carbon' && a.version === '1.0.1')
+    const carbonEntry = indexJson.artifacts.find((a) => a.id === 'ies.evaluator.sample_carbon' && a.version === '1.1.0')
     expect(carbonEntry).toBeTruthy()
 
     await carbonCard.locator('[data-action="details"]').click()
     const modal = page.locator('#artifact-modal')
     await expect(modal).toBeVisible()
     await expect(page.locator('#modal-id')).toHaveText('ies.evaluator.sample_carbon')
+    await expect(indicators).toContainText('评价指标目录')
+    await expect(indicators.locator('tbody tr')).toHaveCount(2)
+    for (const indicator of carbonEntry.indicators) {
+      const row = indicators.locator('tbody tr').filter({ hasText: indicator.id })
+      await expect(row).toContainText(indicator.label.zh_cn)
+      await expect(row).toContainText(indicator.unit)
+    }
     if (Array.isArray(carbonEntry.consumes) && carbonEntry.consumes.length > 0) {
       await expect(page.locator('#modal-consumes-list')).toContainText(carbonEntry.consumes[0])
     }

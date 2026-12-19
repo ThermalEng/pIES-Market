@@ -4,7 +4,7 @@
   const KINDS = [
     'all',
     'device_model',
-    'predictor',
+    'data_generator',
     'generator',
     'solver',
     'evaluator',
@@ -56,6 +56,10 @@
       propsTitle: '关键技术参数',
       econTitle: '默认经济参数',
       seedsTitle: '自带初始数据序列',
+      indicatorsTitle: '评价指标目录',
+      summaryIndicators: '产出指标',
+      colIndicatorId: '指标 ID',
+      colLabel: '名称',
       mediaTitle: '设备配图与示意图',
       readmeTab: '说明文档 (README)',
       changelogTab: '更新日志 (CHANGELOG)',
@@ -77,8 +81,8 @@
       kinds: {
         all: '全部',
         device_model: '设备模型',
-        predictor: '预测插件',
-        generator: '生成器',
+        data_generator: '数据生成器',
+        generator: '求解包生成器',
         solver: '求解器',
         evaluator: '评价器',
         algorithm: '一体化算法',
@@ -135,6 +139,10 @@
       propsTitle: 'Key Properties',
       econTitle: 'Default Economics',
       seedsTitle: 'Bundled Seed Datasets',
+      indicatorsTitle: 'Declared Indicators',
+      summaryIndicators: 'Indicators',
+      colIndicatorId: 'Indicator ID',
+      colLabel: 'Label',
       mediaTitle: 'Diagrams & Media',
       readmeTab: 'README',
       changelogTab: 'CHANGELOG',
@@ -156,8 +164,8 @@
       kinds: {
         all: 'All',
         device_model: 'Device Model',
-        predictor: 'Predictor',
-        generator: 'Generator',
+        data_generator: 'Data Generator',
+        generator: 'Bundle Generator',
         solver: 'Solver',
         evaluator: 'Evaluator',
         algorithm: 'Algorithm',
@@ -221,6 +229,7 @@
     modalMeta: document.getElementById('modal-meta'),
     modalMedia: document.getElementById('modal-media'),
     modalDeviceSummary: document.getElementById('modal-device-summary'),
+    modalIndicators: document.getElementById('modal-indicators'),
     modalContracts: document.getElementById('modal-contracts'),
     modalConsumesTitle: document.getElementById('modal-consumes-title'),
     modalConsumesList: document.getElementById('modal-consumes-list'),
@@ -373,6 +382,9 @@
         ds?.category,
         ...(Array.isArray(ds?.carriers) ? ds.carriers : []),
         ...(Array.isArray(ds?.tags) ? ds.tags : []),
+        ...(Array.isArray(item.indicators)
+          ? item.indicators.flatMap((ind) => [ind?.id, ind?.label?.zh_cn, ind?.label?.en_us, ind?.unit])
+          : []),
       ]
         .filter((v) => typeof v === 'string')
         .map((v) => v.toLowerCase());
@@ -560,6 +572,22 @@
       if (summaryLines.length > 0) {
         card.appendChild(el('div', { className: 'market-card__summary', 'data-testid': 'card-device-summary' }, summaryLines));
       }
+    }
+
+    if (item.kind === 'evaluator' && Array.isArray(item.indicators) && item.indicators.length > 0) {
+      const indNames = item.indicators
+        .slice(0, 3)
+        .map((ind) => `${localizedFieldLabel(ind, ind.id)} (${ind.unit})`)
+        .join(' · ');
+      const suffix = item.indicators.length > 3 ? ` +${item.indicators.length - 3}` : '';
+      card.appendChild(
+        el('div', { className: 'market-card__summary', 'data-testid': 'card-indicators-summary' }, [
+          el('div', null, [
+            el('strong', { textContent: `${msg('summaryIndicators')}：` }),
+            el('span', { textContent: `${indNames}${suffix}` }),
+          ]),
+        ]),
+      );
     }
 
     const kv = el('dl', { className: 'market-kv' }, [
@@ -761,6 +789,24 @@
 
     renderModalMediaGallery(item);
     renderModalDeviceSummary(item);
+
+    dom.modalIndicators.textContent = '';
+    if (item.kind === 'evaluator' && Array.isArray(item.indicators) && item.indicators.length > 0) {
+      dom.modalIndicators.hidden = false;
+      dom.modalIndicators.appendChild(
+        renderSpecTable(
+          msg('indicatorsTitle'),
+          [msg('colIndicatorId'), msg('colLabel'), msg('colUnit')],
+          item.indicators.map((ind) => [
+            ind.id,
+            localizedFieldLabel(ind, ind.id),
+            ind.unit ?? '—',
+          ]),
+        ),
+      );
+    } else {
+      dom.modalIndicators.hidden = true;
+    }
 
     if (item.kind === 'device_model') {
       dom.modalContracts.hidden = true;
