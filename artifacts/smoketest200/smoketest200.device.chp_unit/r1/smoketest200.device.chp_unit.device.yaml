@@ -1,0 +1,29 @@
+schema: ies.device-model
+schema_version: "1.0.0"
+device:
+  id: smoketest200.device.chp_unit
+  names:
+    zh-CN: v2.0.0 网关冒烟测试热电联产机组
+    en-US: v2.0.0 Gateway Smoke Test CHP Unit
+  category: conversion
+  tier: generic
+properties:
+  elec_eff:
+    value: 0.4
+    unit: "1"
+interfaces:
+  fuel_in:
+    type: in
+    carrier: gas
+    unit: kW
+    valid_range: {minimum: 0, maximum: null}
+  electric_out:
+    type: out
+    carrier: electricity
+    unit: kW
+    valid_range: {minimum: 0, maximum: null}
+equations:
+  variables: {}
+  relations:
+    - id: gen
+      expression: "electric_out[t] = fuel_in[t] * elec_eff"

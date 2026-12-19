@@ -1,3 +1,7 @@
 schema: ies.publishers
-schema_version: "1.0.0"
-publishers: {}
+schema_version: 1.0.0
+publishers:
+  smoketest200:
+    email: minchao_li@126.com
+    created_at: '2026-12-19T08:44:02Z'
+    status: active

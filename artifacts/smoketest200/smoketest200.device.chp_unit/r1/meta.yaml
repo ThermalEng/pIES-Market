@@ -1,0 +1,14 @@
+schema: ies.market-artifact-meta
+schema_version: 1.0.0
+id: smoketest200.device.chp_unit
+kind: device_model
+revision: 1
+name:
+  zh_cn: v2.0.0 网关冒烟测试热电联产机组
+  en_us: v2.0.0 Gateway Smoke Test CHP Unit
+description: Automated v2.0.0 live gateway smoke test (will be closed without merge).
+publisher: smoketest200
+license: MPL-2.0
+compatibility:
+  pies: '>=2.0.0,<3.0.0'
+delisted: false
