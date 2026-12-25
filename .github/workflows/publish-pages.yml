@@ -105,10 +105,10 @@ jobs:
           for attempt in 1 2 3; do
             echo "Deploying to EdgeOne Makers (attempt ${attempt}/3)..."
             if npx --yes edgeone@1.7.10 makers deploy ./dist \
-              -n pies-market \
+              -n pies-market-cn \
               -t "$EDGEONE_API_TOKEN" \
               -e production \
-              -a overseas; then
+              -a global; then
               exit 0
             fi
             echo "Attempt ${attempt} failed; retrying in 10s..."
