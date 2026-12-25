@@ -25,28 +25,34 @@ def _extract_runtime_options(work_in: Path) -> tuple[float, int, int | None]:
     seed: int = _DEFAULT_SEED
     params: dict[str, Any] = {}
 
-    req_path = work_in / "request.json"
-    if req_path.is_file():
-        cfg = _read_json(req_path)
-        if isinstance(cfg, Mapping):
-            raw_tl = cfg.get("time_limit_seconds")
-            if raw_tl is not None:
-                if isinstance(raw_tl, bool) or not isinstance(raw_tl, (int, float)):
-                    raise ValueError(f"Invalid solver time_limit_seconds: {raw_tl!r}")
-                time_limit = float(raw_tl)
-            raw_seed = cfg.get("seed")
-            if raw_seed is not None:
-                if isinstance(raw_seed, bool) or not isinstance(raw_seed, int):
-                    raise ValueError(f"Invalid solver seed: {raw_seed!r}")
-                seed = raw_seed
-            if isinstance(cfg.get("parameters"), Mapping):
-                params.update(cfg["parameters"])
+    for filename in ("request.json", "calculation_config.json"):
+        cfg_path = work_in / filename
+        if not cfg_path.is_file():
+            continue
+        cfg = _read_json(cfg_path)
+        if not isinstance(cfg, Mapping):
+            continue
+        raw_tl = cfg.get("time_limit_seconds")
+        if raw_tl is not None:
+            if isinstance(raw_tl, bool) or not isinstance(raw_tl, (int, float)):
+                raise ValueError(f"Invalid solver time_limit_seconds: {raw_tl!r}")
+            time_limit = float(raw_tl)
+        raw_seed = cfg.get("seed")
+        if raw_seed is not None:
+            if isinstance(raw_seed, bool) or not isinstance(raw_seed, int):
+                raise ValueError(f"Invalid solver seed: {raw_seed!r}")
+            seed = raw_seed
+        if isinstance(cfg.get("parameters"), Mapping):
+            params.update(cfg["parameters"])
 
     params_path = work_in / "parameters.json"
     if params_path.is_file():
         raw_params = _read_json(params_path)
         if isinstance(raw_params, Mapping):
-            params.update(raw_params)
+            if set(raw_params.keys()) == {"parameters"} and isinstance(raw_params["parameters"], Mapping):
+                params.update(raw_params["parameters"])
+            else:
+                params.update(raw_params)
 
     if not math.isfinite(time_limit) or time_limit <= 0:
         raise ValueError(f"Invalid solver time_limit_seconds: {time_limit!r}")
