@@ -24,29 +24,19 @@ from pies_market._contracts import (
 )
 
 MARKET_ROOT = Path(__file__).resolve().parents[1]
-_EMPTY_PUBLISHERS_YAML = 'schema: ies.publishers\nschema_version: "1.0.0"\npublishers: {}\n'
 
 
 def _copy_market(dest: Path) -> Path:
-    """Create an isolated official-seed copy unaffected by third-party submissions."""
-    dest.mkdir(parents=True, exist_ok=True)
-    shutil.copytree(
-        MARKET_ROOT / "artifacts" / "ies",
-        dest / "artifacts" / "ies",
-        ignore=shutil.ignore_patterns("__pycache__", ".pytest_cache", ".ruff_cache"),
+    return shutil.copytree(
+        MARKET_ROOT,
+        dest,
+        ignore=shutil.ignore_patterns(".git", "dist", "__pycache__", ".pytest_cache", ".ruff_cache"),
     )
-    shutil.copytree(
-        MARKET_ROOT / "site",
-        dest / "site",
-        ignore=shutil.ignore_patterns("__pycache__"),
-    )
-    (dest / "publishers.yaml").write_text(_EMPTY_PUBLISHERS_YAML, encoding="utf-8")
-    return dest
 
 
 def test_device_equation_grammar_cycle_and_package_limits(tmp_path: Path) -> None:
     """P1: Market device validator aligns equation grammar, LHS arity, cycles, and package limits."""
-    sample_path = MARKET_ROOT / "artifacts/ies/ies.device.heat_pump/r3/ies.device.heat_pump.device.yaml"
+    sample_path = MARKET_ROOT / "artifacts/ies/ies.device.heat_pump/r4/ies.device.heat_pump.device.yaml"
     base_doc = load_strict_yaml(sample_path, label="heat_pump")
     assert (
         validate_device_model_mapping(base_doc, allow_user_namespace=False)["device"]["id"]
@@ -81,20 +71,15 @@ def test_device_equation_grammar_cycle_and_package_limits(tmp_path: Path) -> Non
         validate_device_model_mapping(cyc, allow_user_namespace=False)
 
     mkt = _copy_market(tmp_path / "pkg_limit_market")
-    dev_dir = mkt / "artifacts/ies/ies.device.heat_pump/r3"
-    data_dir = dev_dir / "data"
-    data_dir.mkdir(exist_ok=True)
-    csv_body = (
-        "# schema: ies.device-data\n"
-        "# schema_version: 1.0.0\n"
-        "# source_mode: data_repeat\n"
-        "# resolution: 1h\n"
-        "# unit.val: kW\n"
-        "step,val\n"
-        + "".join(f"{i},1.0\n" for i in range(24))
+    dev_dir = mkt / "artifacts/ies/ies.device.heat_pump/r4"
+    assets_dir = dev_dir / "assets"
+    assets_dir.mkdir(exist_ok=True)
+    svg_body = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">'
+        '<rect width="10" height="10"/></svg>\n'
     )
     for i in range(MAX_DEVICE_PACKAGE_ENTRIES):
-        (data_dir / f"extra_{i:03d}.csv").write_text(csv_body, encoding="utf-8")
+        (assets_dir / f"extra_{i:03d}.svg").write_text(svg_body, encoding="utf-8")
     with pytest.raises(MarketValidationError, match="exceeds max entries"):
         check_market_pr(mkt)
     with pytest.raises(MarketError, match="exceeds max entries"):
@@ -123,14 +108,14 @@ def test_official_immutability_in_check_pr_and_export(tmp_path: Path) -> None:
         check_market_pr(repo, base_ref="main")
 
     git("checkout", "-b", "delist-official", "main")
-    hp_meta = repo / "artifacts/ies/ies.device.heat_pump/r3/meta.yaml"
+    hp_meta = repo / "artifacts/ies/ies.device.heat_pump/r4/meta.yaml"
     meta_txt = hp_meta.read_text(encoding="utf-8")
     if "delisted:" in meta_txt:
         meta_txt = meta_txt.replace("delisted: false", "delisted: true")
     else:
         meta_txt = meta_txt + "delisted: true\n"
     hp_meta.write_text(meta_txt, encoding="utf-8")
-    git("commit", "-am", "delist official r3")
+    git("commit", "-am", "delist official r4")
     assert check_market_pr(repo, base_ref="main")["ok"] is True
 
     target = tmp_path / "export_target"
@@ -149,9 +134,9 @@ def test_official_immutability_in_check_pr_and_export(tmp_path: Path) -> None:
 def test_pr_trust_boundary_lanes_fork_and_actor_checks(tmp_path: Path) -> None:
     """P1: Distinguish trusted gateway submission PRs from maintainer direct PRs."""
     repo = _copy_market(tmp_path / "trust_boundary_git")
-    seed_dev_dir = MARKET_ROOT / "artifacts/ies/ies.device.solar_pv_sample/r3"
+    seed_dev_dir = MARKET_ROOT / "artifacts/ies/ies.device.solar_pv_sample/r4"
     seed_meta_text = (seed_dev_dir / "meta.yaml").read_text(encoding="utf-8").replace(
-        "revision: 3", "revision: 1"
+        "revision: 4", "revision: 1"
     )
     seed_yaml_text = (seed_dev_dir / "ies.device.solar_pv_sample.device.yaml").read_text(
         encoding="utf-8"
@@ -185,7 +170,6 @@ def test_pr_trust_boundary_lanes_fork_and_actor_checks(tmp_path: Path) -> None:
         seed_yaml_text.replace("ies.device.solar_pv_sample", "acme.device.pump"),
         encoding="utf-8",
     )
-    shutil.copytree(seed_dev_dir / "data", acme_r1 / "data")
     (acme_r1 / "README.md").write_text("# ACME Pump\n", encoding="utf-8")
     git("add", ".")
     git("commit", "-m", "submit acme pump r1")
@@ -306,7 +290,7 @@ def test_yaml12_scalars_on_off_and_leading_zero_int() -> None:
 
 def test_equation_decimal_constant_and_variable_valid_range() -> None:
     """Decimal constants like 0.5 are allowed; variable valid_range minimum > maximum is rejected."""
-    sample_path = MARKET_ROOT / "artifacts/ies/ies.device.heat_pump/r3/ies.device.heat_pump.device.yaml"
+    sample_path = MARKET_ROOT / "artifacts/ies/ies.device.heat_pump/r4/ies.device.heat_pump.device.yaml"
     base_doc = load_strict_yaml(sample_path)
 
     good_doc = copy.deepcopy(base_doc)
@@ -335,7 +319,7 @@ def test_historical_plugin_compat_syntax_valid_without_pinning_current_version(
     """Market registry validation checks compatibility.pies syntax, not CURRENT_PIES_VERSION."""
     from pies_market._contracts import validate_plugin_package
 
-    seed_plugin = MARKET_ROOT / "artifacts" / "ies" / "ies.algorithm.economic_dispatch" / "1.1.0" / "plugin"
+    seed_plugin = MARKET_ROOT / "artifacts" / "ies" / "ies.algorithm.economic_dispatch" / "1.1.1" / "plugin"
     hist_dir = tmp_path / "hist_plugin"
     shutil.copytree(seed_plugin, hist_dir)
     manifest_path = hist_dir / "plugin.yaml"
@@ -369,7 +353,7 @@ def test_public_unit_vocabulary_parity_accepts_celsius_and_rejects_degc() -> Non
     assert parse_unit_dims("°C") == {"temperature": 1}
     assert is_known_unit("degC") is False
 
-    sample_path = MARKET_ROOT / "artifacts/ies/ies.device.heat_pump/r3/ies.device.heat_pump.device.yaml"
+    sample_path = MARKET_ROOT / "artifacts/ies/ies.device.heat_pump/r4/ies.device.heat_pump.device.yaml"
     base_doc = load_strict_yaml(sample_path, label="heat_pump")
 
     ok_doc = copy.deepcopy(base_doc)

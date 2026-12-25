@@ -96,8 +96,8 @@ test.describe('pIES-Market static site', () => {
     // 1. 双种子制品渲染
     const solarReleases = page.locator('.market-card[data-artifact-id="ies.device.solar_pv_sample"]')
     const carbonReleases = page.locator('.market-card[data-artifact-id="ies.evaluator.sample_carbon"]')
-    const solarCard = solarReleases.filter({ has: page.getByText('r3', { exact: true }) })
-    const carbonCard = carbonReleases.filter({ has: page.getByText('v1.1.0', { exact: true }) })
+    const solarCard = solarReleases.filter({ has: page.getByText('r4', { exact: true }) })
+    const carbonCard = carbonReleases.filter({ has: page.getByText('v1.3.0', { exact: true }) })
     await expect(solarCard).toBeVisible()
     await expect(carbonCard).toBeVisible()
     const summary = carbonCard.getByTestId('card-indicators-summary')
@@ -176,7 +176,7 @@ test.describe('pIES-Market static site', () => {
     const indexRes = await page.request.get(`${baseUrl}/index.json`)
     expect(indexRes.ok()).toBe(true)
     const indexJson = await indexRes.json()
-    const carbonEntry = indexJson.artifacts.find((a) => a.id === 'ies.evaluator.sample_carbon' && a.version === '1.1.0')
+    const carbonEntry = indexJson.artifacts.find((a) => a.id === 'ies.evaluator.sample_carbon' && a.version === '1.3.0')
     expect(carbonEntry).toBeTruthy()
 
     await carbonCard.locator('[data-action="details"]').click()
@@ -225,27 +225,30 @@ test.describe('pIES-Market static site', () => {
     expect(errors).toEqual([])
   })
 
-  test('filters devices by category and renders r3 specs, artwork and localized documents', async ({ page }) => {
+  test('filters devices by category and renders r4 specs, artwork and localized documents', async ({ page }) => {
     await page.goto(baseUrl)
     const index = await (await page.request.get(`${baseUrl}/index.json`)).json()
-    const pv = index.artifacts.find((a) => a.id === 'ies.device.solar_pv_sample' && a.revision === 3)
+    const pv = index.artifacts.find((a) => a.id === 'ies.device.solar_pv_sample' && a.revision === 4)
     const card = page.locator(`.market-card[data-artifact-id="${pv.id}"]`).filter({
-      has: page.getByText('r3', { exact: true }),
+      has: page.getByText('r4', { exact: true }),
     })
     await page.locator('.market-filter-btn[data-kind="device_model"]').click()
     await page.locator('[data-category="storage"]').click()
     await expect(page.locator('.market-card[data-artifact-id="ies.device.battery"]')).toBeVisible()
     await expect(card).toBeHidden()
     await page.locator('[data-category="generation"]').click()
-    await expect(card.getByTestId('card-device-summary')).toContainText('rated_capacity_kwp=100kWp')
+    await expect(card.getByTestId('card-device-summary')).toContainText('rated_capacity_kwp(kWp)')
     await expect(card.locator('img')).toHaveAttribute('src', pv.media[0].url)
 
     for (const lang of ['zh', 'en']) {
       await page.locator(`#lang-${lang}`).click()
       await card.locator('[data-action="details"]').click()
       const summary = page.locator('#modal-device-summary')
-      await expect(summary).toContainText('data/typical_solar_1h.data.csv')
-      await expect(summary).toContainText('solar_irradiance(W/m2)')
+      await expect(summary).toContainText('solar_irradiance')
+      await expect(summary).toContainText('W/m2')
+      await expect(summary).toContainText('electric_out')
+      await expect(summary).toContainText('rated_capacity_kwp')
+      await expect(summary).not.toContainText('data/typical_solar_1h.data.csv')
       const image = page.locator('#modal-media img')
       await expect(image).toHaveAttribute('alt', pv.media[0].caption[lang === 'zh' ? 'zh_cn' : 'en_us'])
       await expect.poll(() => image.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(0)
@@ -309,5 +312,71 @@ test.describe('pIES-Market static site', () => {
     await expect(alert).toContainText('500')
     await expect(page.locator('#empty-box')).toBeHidden()
     await expect(page.locator('.market-card')).toHaveCount(0)
+  })
+
+  test('renders multi-region regional_economics_summary badges on cards and per-region blocks in modal', async ({ page }) => {
+    const errors = []
+    page.on('pageerror', (err) => errors.push(err.message))
+
+    await page.route('**/index.json', async (route) => {
+      const response = await route.fetch()
+      const data = await response.json()
+      data.artifacts = data.artifacts.map((item) =>
+        item.id === 'ies.device.solar_pv_sample'
+          ? {
+              ...item,
+              device_summary: {
+                ...item.device_summary,
+                has_economics: true,
+                supported_regions: ['CN-Mainland', 'US'],
+                regional_economics_summary: {
+                  'CN-Mainland': {
+                    currency: 'CNY',
+                    price_basis: 'tax_inclusive',
+                    construction: [
+                      {
+                        id: 'capex',
+                        linear: [{ property: 'rated_capacity_kwp', unit_cost: { value: '3500', unit: 'CNY/kW' } }],
+                      },
+                    ],
+                  },
+                  US: {
+                    currency: 'USD',
+                    price_basis: 'tax_exclusive',
+                    construction: [
+                      {
+                        id: 'capex',
+                        linear: [{ property: 'rated_capacity_kwp', unit_cost: { value: '900', unit: 'USD/kW' } }],
+                      },
+                    ],
+                  },
+                },
+              },
+            }
+          : item,
+      )
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json; charset=utf-8',
+        body: JSON.stringify(data),
+      })
+    })
+
+    await page.goto(baseUrl)
+    const solarCard = page.locator('.market-card[data-artifact-id="ies.device.solar_pv_sample"]').first()
+    await expect(solarCard).toBeVisible()
+    await expect(solarCard.getByText('CN-Mainland', { exact: true })).toBeVisible()
+    await expect(solarCard.getByText('US', { exact: true })).toBeVisible()
+    await expect(solarCard).toContainText('[CN-Mainland] rated_capacity_kwp: 3500 CNY/kW')
+
+    await solarCard.locator('[data-action="details"]').click()
+    const modalSummary = page.locator('#modal-device-summary')
+    await expect(modalSummary).toContainText('CN-Mainland · CNY · tax_inclusive')
+    await expect(modalSummary).toContainText('US · USD · tax_exclusive')
+    await expect(modalSummary).toContainText('3500 CNY/kW')
+    await expect(modalSummary).toContainText('900 USD/kW')
+    await page.locator('#modal-close').click()
+
+    expect(errors).toEqual([])
   })
 })

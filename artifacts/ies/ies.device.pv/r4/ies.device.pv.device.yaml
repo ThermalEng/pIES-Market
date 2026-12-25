@@ -1,0 +1,101 @@
+schema: ies.device-model
+schema_version: 1.0.0
+device:
+  id: ies.device.pv
+  names:
+    zh-CN: 光伏
+    en-US: Photovoltaic (PV)
+  category: generation
+  tier: generic
+  tags:
+    - pv
+    - solar
+    - renewable
+    - generation
+asset_origin: new
+properties:
+  installed_capacity_kwp:
+    value: null
+    unit: kWp
+    role: sizing
+    valid_range:
+      minimum: 0
+      maximum: null
+    engineering_semantics:
+      label:
+        zh-CN: 装机规模
+        en-US: Installed capacity
+      description:
+        zh-CN: 标准测试条件（STC）下的光伏阵列直流/等效铭牌峰值装机容量 P_inst（单位：kWp）。
+        en-US: Nameplate PV peak installed capacity P_inst under Standard Test Conditions (kWp).
+      impact:
+        zh-CN: 按拟建屋顶或场地可安装光伏总容量填写（约 8～10 m² 彩钢瓦屋顶装 1 kWp）；参与容量优化时可在规划页将其设为决策变量。
+        en-US: Enter planned installed capacity (~8–10 m² roof area per kWp), or declare it as a sizing variable on the Planning page.
+interfaces:
+  unit_output:
+    type: predefined
+    carrier: solar
+    unit: kW/kWp
+    valid_range:
+      minimum: 0
+      maximum: 1.5
+    engineering_semantics:
+      label:
+        zh-CN: 单位装机出力
+        en-US: Unit output profile
+      description:
+        zh-CN: 每 1 kWp 装机容量对应的逐时可用发电功率系数（单位：kW/kWp）。复杂光照、倾角、天气与温度衰减由外部工具或光伏数据生成器插件预先计算。
+        en-US: Step-wise available electric power per 1 kWp of installed capacity (kW/kWp). Irradiance, tilt, weather, and temperature effects are precomputed externally or by a PV data generator plugin.
+      impact:
+        zh-CN: 绑定标幺出力 CSV 后，数据画像页会自动核算等效满发利用小时数 Σ(unit_output[t]·Δt)。
+        en-US: Binding a unit-output CSV enables automatic equivalent full-load hour calculation Σ(unit_output[t]·Δt) in Dataset Profiling.
+      quantity_kind: capacity_factor
+  electric_out:
+    type: out
+    carrier: electricity
+    unit: kW
+    valid_range:
+      minimum: 0
+      maximum: null
+    engineering_semantics:
+      label:
+        zh-CN: 电输出
+        en-US: Electric output
+      description:
+        zh-CN: 光伏阵列向交流电母线实际输出的有功功率（单位：kW），满足 electric_out[t] + curtailment[t] = installed_capacity_kwp · unit_output[t]。
+        en-US: Actual active electric power delivered by the PV array to the electric bus (kW), satisfying electric_out[t] + curtailment[t] = installed_capacity_kwp · unit_output[t].
+      direction:
+        zh-CN: 正值（+）表示设备向电母线供电输出。
+        en-US: Positive (+) supplies active power to the electric bus.
+      impact:
+        zh-CN: 连接至园区交流电母线；超出消纳能力的部分自动计入内部变量 curtailment（弃光功率）。
+        en-US: Connect to the campus electric bus; unconsumed generation is captured automatically by the internal curtailment variable.
+equations:
+  variables:
+    curtailment:
+      unit: kW
+      valid_range:
+        minimum: 0
+        maximum: null
+  relations:
+    - id: pv_generation
+      expression: 'electric_out[t] + curtailment[t] = installed_capacity_kwp * unit_output[t]'
+regional_economics:
+  CN-Mainland:
+    price_basis: tax_inclusive
+    construction:
+    - id: equipment
+      tax_category: equip_10y
+      linear:
+      - property: installed_capacity_kwp
+        unit_cost:
+          value: '3200'
+          unit: CNY/kWp
+    maintenance:
+    - id: routine_om
+      kind: annual_constant
+      tax_category: om_service
+      property: installed_capacity_kwp
+      unit_cost:
+        value: '45'
+        unit: CNY/kWp/a

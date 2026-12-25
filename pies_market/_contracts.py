@@ -23,7 +23,7 @@ from contracts import SCHEMAS_DIR
 from contracts import public_format as fmt
 from jsonschema import Draft202012Validator
 
-CURRENT_PIES_VERSION = "2.0.0"
+CURRENT_PIES_VERSION = "2.1.0"
 MARKET_INDEX_SCHEMA = "ies.market-index"
 MARKET_INDEX_VERSION = "1.0.0"
 MARKET_SUBMISSION_SCHEMA = "ies.market-submission"
@@ -980,7 +980,7 @@ def validate_plugin_package(
         if tok.startswith(("-", "/")) or "\\" in tok:
             continue
         if tok.startswith("./") or tok.endswith((".py", ".sh")):
-            rel_tok = tok.lstrip("./") if tok.startswith("./") else tok
+            rel_tok = tok.removeprefix("./") if tok.startswith("./") else tok
             norm_tok = check_relative_path(rel_tok, "runtime.entrypoint")
             if norm_tok not in files:
                 raise MarketError(f"runtime.entrypoint script not found in plugin package: {tok!r}")
@@ -991,6 +991,55 @@ def validate_plugin_package(
         if norm_req not in files:
             raise MarketError(f"runtime.requirements file missing: {req_rel!r}")
 
+    migration = manifest.get("migration")
+    if isinstance(migration, Mapping):
+        validate_version_constraint_syntax(
+            str(migration["from_versions"]), target_name="migration.from_versions"
+        )
+        mig_entry = migration["entrypoint"]
+        if not isinstance(mig_entry, list) or not mig_entry:
+            raise MarketError("migration.entrypoint must be a non-empty command array")
+        mig_script_found = False
+        for idx, raw_tok in enumerate(mig_entry):
+            tok = str(raw_tok)
+            if "\\" in tok:
+                raise MarketError(f"migration.entrypoint contains illegal backslash: {tok!r}")
+            if idx == 0:
+                if tok.startswith(("/", "./")) or "/" in tok or tok.endswith((".py", ".sh")):
+                    if tok.startswith("/"):
+                        raise MarketError(
+                            f"migration.entrypoint must use package-relative script path: {tok!r}"
+                        )
+                    rel_tok = tok.removeprefix("./") if tok.startswith("./") else tok
+                    norm_tok = check_relative_path(rel_tok, "migration.entrypoint")
+                    if norm_tok not in files:
+                        raise MarketError(
+                            f"migration.entrypoint script not found in plugin package: {tok!r}"
+                        )
+                    mig_script_found = True
+                    break
+                continue
+            if tok in ("-c", "-m", "-e"):
+                raise MarketError(
+                    f"migration.entrypoint forbids inline/module flag {tok!r}; declare a script file"
+                )
+            if tok.startswith("-"):
+                continue
+            if tok.startswith("/"):
+                raise MarketError(
+                    f"migration.entrypoint must use package-relative script path: {tok!r}"
+                )
+            rel_tok = tok.removeprefix("./") if tok.startswith("./") else tok
+            norm_tok = check_relative_path(rel_tok, "migration.entrypoint")
+            if norm_tok not in files:
+                raise MarketError(
+                    f"migration.entrypoint script not found in plugin package: {tok!r}"
+                )
+            mig_script_found = True
+            break
+        if not mig_script_found:
+            raise MarketError("migration.entrypoint must reference a script file in the plugin package")
+
     tests = manifest.get("tests") or ()
     if require_market_fields and not tests:
         raise MarketError("Market plugin.yaml must declare at least one self-test case")
@@ -1000,18 +1049,12 @@ def validate_plugin_package(
         if cid in seen_ids:
             raise MarketError(f"Duplicate test case id: {cid!r}")
         seen_ids.add(cid)
-        if "in" in case:
-            norm_in = check_relative_path(str(case["in"]).rstrip("/"), "tests.in")
-            norm_exp = check_relative_path(str(case["expected"]).rstrip("/"), "tests.expected")
-            if norm_in not in dirs and not any(f.startswith(f"{norm_in}/") for f in files):
-                raise MarketError(f"Test case {cid!r} input directory missing: {norm_in}")
-            if not any(f.startswith(f"{norm_exp}/") for f in files):
-                raise MarketError(f"Test case {cid!r} expected directory empty or missing: {norm_exp}")
-        else:
-            norm_in = check_relative_path(str(case["input"]), "tests.input")
-            norm_exp = check_relative_path(str(case["expected"]), "tests.expected")
-            if norm_in not in files or norm_exp not in files:
-                raise MarketError(f"Test case {cid!r} single-file fixture missing")
+        norm_in = check_relative_path(str(case["in"]).rstrip("/"), "tests.in")
+        norm_exp = check_relative_path(str(case["expected"]).rstrip("/"), "tests.expected")
+        if norm_in not in dirs and not any(f.startswith(f"{norm_in}/") for f in files):
+            raise MarketError(f"Test case {cid!r} input directory missing: {norm_in}")
+        if not any(f.startswith(f"{norm_exp}/") for f in files):
+            raise MarketError(f"Test case {cid!r} expected directory empty or missing: {norm_exp}")
 
     resources = manifest["resources"]
     for key in ("cpu", "memory_mb", "timeout_seconds", "process_limit"):
@@ -1212,87 +1255,23 @@ def package_market_artifact(
 def _validate_data_generator_csv(
     csv_path: Path, *, produces: list[str] | tuple[str, ...]
 ) -> None:
-    import csv
-    import math
+    _ = produces
+    from .device_validate import MarketValidationError, _parse_device_data_csv
 
     if not csv_path.is_file():
         raise MarketError("data_generator output missing output.csv")
     try:
-        text = csv_path.read_text(encoding="utf-8")
-    except UnicodeDecodeError as exc:
-        raise MarketError(f"data_generator output.csv is not valid UTF-8: {exc}") from exc
-
-    lines = [ln for ln in text.splitlines() if ln.strip()]
-    meta: dict[str, str] = {}
-    units: dict[str, str] = {}
-    header_idx: int | None = None
-    for idx, line in enumerate(lines):
-        if line.startswith("#"):
-            body = line[1:].strip()
-            if ":" not in body:
-                continue
-            key, val = body.split(":", 1)
-            key = key.strip()
-            val = val.strip()
-            if key.startswith("unit."):
-                units[key.removeprefix("unit.")] = val
-            else:
-                meta[key] = val
-            continue
-        header_idx = idx
-        break
-
-    if header_idx is None:
-        raise MarketError("data_generator output.csv missing CSV header")
-    header = [c.strip() for c in next(csv.reader([lines[header_idx]]))]
-    data_lines = lines[header_idx + 1 :]
-    if not data_lines:
-        raise MarketError("data_generator output.csv must contain at least 1 data row")
-
-    is_price = "ies.price-series@1.0.0" in produces
-    if is_price:
-        if meta.get("schema") != "ies.price-series" or meta.get("schema_version") != "1.0.0":
-            raise MarketError("data_generator output.csv expected ies.price-series@1.0.0")
-        if meta.get("resolution") not in ("15min", "30min", "1h"):
-            raise MarketError(f"data_generator output.csv invalid resolution: {meta.get('resolution')!r}")
-        if not meta.get("unit"):
-            raise MarketError("data_generator output.csv missing '# unit:' metadata")
-        if "dataset_id" in meta or "source_mode" in meta:
-            raise MarketError("ies.price-series output.csv must not declare dataset_id or source_mode")
-        if header != ["step", "price"]:
-            raise MarketError(f"ies.price-series output.csv header must be ['step', 'price'], got {header!r}")
-    else:
-        if meta.get("schema") != "ies.device-data" or meta.get("schema_version") != "1.0.0":
-            raise MarketError("data_generator output.csv expected ies.device-data@1.0.0")
-        if not meta.get("dataset_id"):
-            raise MarketError("data_generator output.csv missing '# dataset_id:' metadata")
-        if meta.get("source_mode") not in ("data_repeat", "data_full", "data_raw"):
-            raise MarketError(f"data_generator output.csv invalid source_mode: {meta.get('source_mode')!r}")
-        if meta.get("resolution") not in ("15min", "30min", "1h"):
-            raise MarketError(f"data_generator output.csv invalid resolution: {meta.get('resolution')!r}")
-        if len(header) < 2 or header[0] != "step":
-            raise MarketError(f"ies.device-data output.csv invalid header: {header!r}")
-        for col in header[1:]:
-            if not units.get(col):
-                raise MarketError(f"ies.device-data output.csv missing '# unit.{col}:' metadata")
-
-    reader = csv.reader(data_lines)
-    for expected_step, row in enumerate(reader):
-        if len(row) != len(header):
-            raise MarketError(f"data_generator output.csv row {expected_step} column count mismatch")
-        try:
-            step = int(row[0].strip())
-        except ValueError as exc:
-            raise MarketError(f"data_generator output.csv invalid step {row[0]!r}") from exc
-        if step != expected_step:
-            raise MarketError(f"data_generator output.csv non-contiguous step {step} != {expected_step}")
-        for cell in row[1:]:
-            try:
-                val = float(cell.strip())
-            except ValueError as exc:
-                raise MarketError(f"data_generator output.csv non-numeric value {cell!r}") from exc
-            if not math.isfinite(val):
-                raise MarketError(f"data_generator output.csv non-finite value {cell!r}")
+        _parse_device_data_csv(
+            csv_path.read_bytes(),
+            label="data_generator output.csv",
+        )
+    except MarketValidationError as exc:
+        msg = str(exc)
+        if "non-sequential step" in msg:
+            msg = msg.replace("non-sequential step", "non-contiguous step")
+        elif "row width mismatch" in msg:
+            msg = msg.replace("row width mismatch", "column count mismatch")
+        raise MarketError(msg) from exc
 
 
 def validate_stage_outputs(

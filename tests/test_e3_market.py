@@ -95,6 +95,11 @@ def _copy_market(dest: Path) -> Path:
         dest / "site",
         ignore=shutil.ignore_patterns("__pycache__"),
     )
+    shutil.copytree(
+        SOURCE_ROOT / "official_shared",
+        dest / "official_shared",
+        ignore=shutil.ignore_patterns("__pycache__", ".pytest_cache"),
+    )
     (dest / "publishers.yaml").write_text(_EMPTY_PUBLISHERS_YAML, encoding="utf-8")
     return dest
 
@@ -158,14 +163,14 @@ def test_seed_market_pr_check_and_publisher_ownership_rules(
 ) -> None:
     res = check_market_pr(official_market, docker_selftest=False)
     assert res["ok"] is True
-    assert res["artifacts_checked"] == 28
-    assert res["active_artifacts"] == 28
-    assert res["delisted_artifacts"] == 0
+    assert res["artifacts_checked"] == 63
+    assert res["active_artifacts"] == 30
+    assert res["delisted_artifacts"] == 33
     assert res["docker_tests_run"] == 0
 
-    seed_dev_dir = SOURCE_ROOT / "artifacts" / "ies" / "ies.device.solar_pv_sample" / "r3"
+    seed_dev_dir = SOURCE_ROOT / "artifacts" / "ies" / "ies.device.solar_pv_sample" / "r4"
     seed_meta_text = (seed_dev_dir / "meta.yaml").read_text(encoding="utf-8").replace(
-        "revision: 3", "revision: 1"
+        "revision: 4", "revision: 1"
     )
     seed_yaml_text = (seed_dev_dir / "ies.device.solar_pv_sample.device.yaml").read_text(encoding="utf-8")
 
@@ -190,9 +195,8 @@ def test_seed_market_pr_check_and_publisher_ownership_rules(
         seed_yaml_text.replace("ies.device.solar_pv_sample", "acme.device.pump"),
         encoding="utf-8",
     )
-    shutil.copytree(seed_dev_dir / "data", acme_dir / "data")
     (acme_dir / "README.md").write_text("# ACME Pump\n", encoding="utf-8")
-    assert check_market_pr(active_market)["artifacts_checked"] == 29
+    assert check_market_pr(active_market)["artifacts_checked"] == 64
     built = build_market_index(active_market, tmp_path / "dist_acme", generated_at="2026-12-04T00:00:00Z")
     acme_items = [a for a in built["artifacts"] if a["id"] == "acme.device.pump"]
     assert len(acme_items) == 1 and acme_items[0]["maintainer_email"] == "vendor@acme.org"
@@ -218,7 +222,7 @@ def test_seed_market_pr_check_and_publisher_ownership_rules(
         ),
         encoding="utf-8",
     )
-    assert check_market_pr(active_market)["artifacts_checked"] == 29
+    assert check_market_pr(active_market)["artifacts_checked"] == 64
     suspended_idx = build_market_index(
         active_market, tmp_path / "dist_suspended", generated_at="2026-12-04T00:00:00Z"
     )
@@ -247,7 +251,6 @@ def test_seed_market_pr_check_and_publisher_ownership_rules(
         seed_yaml_text.replace("ies.device.solar_pv_sample", f"user.{ns}.device.pv"),
         encoding="utf-8",
     )
-    shutil.copytree(seed_dev_dir / "data", u_dir / "data")
     (u_dir / "README.md").write_text("# User PV\n", encoding="utf-8")
     with pytest.raises(MarketError, match="forbidden in public market"):
         check_market_pr(user_market)
@@ -260,7 +263,7 @@ def test_seed_market_pr_check_and_publisher_ownership_rules(
     )
     for rel_remove in missing_targets:
         broken = _copy_market(tmp_path / f"broken_{Path(rel_remove).name}")
-        target = broken / "artifacts/ies/ies.evaluator.sample_carbon/1.1.0" / rel_remove
+        target = broken / "artifacts/ies/ies.evaluator.sample_carbon/1.3.0" / rel_remove
         if target.is_dir():
             shutil.rmtree(target)
         else:
@@ -272,7 +275,7 @@ def test_seed_market_pr_check_and_publisher_ownership_rules(
 def test_static_check_never_executes_untrusted_plugin_code(tmp_path: Path) -> None:
     mkt = _copy_market(tmp_path / "no_exec_market")
     sentinel = tmp_path / "executed.flag"
-    eval_py = mkt / "artifacts/ies/ies.evaluator.sample_carbon/1.1.0/plugin/evaluate.py"
+    eval_py = mkt / "artifacts/ies/ies.evaluator.sample_carbon/1.3.0/plugin/evaluate.py"
     eval_py.write_text(
         (
             "from pathlib import Path\n"
@@ -291,15 +294,21 @@ def test_static_check_never_executes_untrusted_plugin_code(tmp_path: Path) -> No
 
 def test_device_validator_ast_equations_and_forbidden_fields() -> None:
     seed_dev = (
-        SOURCE_ROOT / "artifacts/ies/ies.device.solar_pv_sample/r3/ies.device.solar_pv_sample.device.yaml"
+        SOURCE_ROOT / "artifacts/ies/ies.device.solar_pv_sample/r4/ies.device.solar_pv_sample.device.yaml"
     )
     parsed = validate_device_model_file(seed_dev, allow_user_namespace=False)
     assert parsed["device"]["id"] == "ies.device.solar_pv_sample"
     parsed_no_predef = {**parsed, "predefined_interfaces": {}}
 
-    # Standalone device.yaml mapping without bundled_files must reject path binding
-    with pytest.raises(MarketValidationError, match="package as .device.zip"):
-        validate_device_model_mapping(parsed)
+    # Standalone device.yaml mapping must reject non-constant predefined_interfaces (e.g., data_full/path)
+    with_path_binding = {
+        **parsed,
+        "predefined_interfaces": {
+            "solar_irradiance": {"mode": "data_full", "path": "data/solar.data.csv"}
+        },
+    }
+    with pytest.raises(MarketValidationError, match="predefined_interfaces"):
+        validate_device_model_mapping(with_path_binding)
 
     # Valid storage equations with ^ exponentiation, [t], [t-1], step_duration, and composite initial dims
     storage_doc = {
@@ -447,6 +456,22 @@ def test_device_validator_ast_equations_and_forbidden_fields() -> None:
         validate_device_model_mapping(bad_initial)
 
 
+def test_official_r4_sizing_properties_have_unbounded_maximum() -> None:
+    r4_files = sorted((SOURCE_ROOT / "artifacts" / "ies").glob("*/r4/*.device.yaml"))
+    assert len(r4_files) == 16
+    sizing_props: list[tuple[str, str]] = []
+    for path in r4_files:
+        doc = validate_device_model_file(path, allow_user_namespace=False)
+        device_id = doc["device"]["id"]
+        for prop_name, prop in doc["properties"].items():
+            if prop.get("role") == "sizing":
+                sizing_props.append((device_id, prop_name))
+                vr = prop["valid_range"]
+                assert vr["minimum"] == 0, f"{device_id}.{prop_name} minimum={vr['minimum']}"
+                assert vr["maximum"] is None, f"{device_id}.{prop_name} maximum={vr['maximum']}"
+    assert len(sizing_props) == 18
+
+
 def test_docker_selftest_builds_requirements_sets_limits_and_cleans_on_timeout(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -454,7 +479,7 @@ def test_docker_selftest_builds_requirements_sets_limits_and_cleans_on_timeout(
     for other in (mkt / "artifacts/ies").iterdir():
         if other.name != "ies.evaluator.sample_carbon":
             shutil.rmtree(other)
-    plugin_dir = mkt / "artifacts/ies/ies.evaluator.sample_carbon/1.1.0/plugin"
+    plugin_dir = mkt / "artifacts/ies/ies.evaluator.sample_carbon/1.3.0/plugin"
     (plugin_dir / "requirements.txt").write_text("jsonschema>=4.0\n", encoding="utf-8")
     plugin_yaml = plugin_dir / "plugin.yaml"
     manifest = load_strict_yaml(plugin_yaml, label=plugin_yaml.name)
@@ -511,8 +536,8 @@ def test_build_index_deterministic_sha256_and_delisted_exclusion(
 
     assert validate_market_index(idx1) == idx2
     assert (dist1 / "index.json").read_bytes() == (dist2 / "index.json").read_bytes()
-    assert len(idx1["artifacts"]) == 28
-    assert CURRENT_PIES_VERSION == "2.0.0"
+    assert len(idx1["artifacts"]) == 30
+    assert CURRENT_PIES_VERSION == "2.1.0"
 
     expected_official_ids = {
         "ies.device.solar_pv_sample",
@@ -522,9 +547,11 @@ def test_build_index_deterministic_sha256_and_delisted_exclusion(
         "ies.device.wind_turbine",
         "ies.data_generator.sample_load",
         "ies.data_generator.tou_tariff",
+        "ies.data_generator.monthly_tou",
         "ies.data_generator.naive",
         "ies.data_generator.seasonal_joint",
         "ies.data_generator.resample",
+        "ies.data_generator.formula",
         "ies.generator.highs_milp",
         "ies.solver.highs",
         "ies.solver.highspy_ref",
@@ -540,6 +567,8 @@ def test_build_index_deterministic_sha256_and_delisted_exclusion(
     assert set(by_id) == expected_official_ids
     assert by_id["ies.evaluator.sample_carbon"]["consumes"] == ["ies.engineering-solution@1.0.0"]
     assert by_id["ies.evaluator.sample_carbon"]["produces"] == ["ies.evaluation-report@1.0.0"]
+    assert by_id["ies.data_generator.monthly_tou"]["consumes"] == ["ies.data-generator-input@1.0.0"]
+    assert by_id["ies.data_generator.monthly_tou"]["produces"] == ["ies.device-data@1.0.0"]
     assert by_id["ies.data_generator.seasonal_joint"]["consumes"] == ["ies.data-generator-input@1.0.0"]
     assert by_id["ies.data_generator.seasonal_joint"]["produces"] == ["ies.device-data@1.0.0"]
     assert by_id["ies.solver.highspy_ref"]["consumes"] == ["ies.solver-bundle.mps@1.0.0"]
@@ -571,12 +600,12 @@ def test_build_index_deterministic_sha256_and_delisted_exclusion(
 
     # Delisted artifact must be excluded and stale children in out_dir cleaned safely
     delisted_market = _copy_market(tmp_path / "delisted_market")
-    dev_meta = delisted_market / "artifacts/ies/ies.device.solar_pv_sample/r3/meta.yaml"
+    dev_meta = delisted_market / "artifacts/ies/ies.device.solar_pv_sample/r4/meta.yaml"
     dev_meta.write_text(
         dev_meta.read_text(encoding="utf-8").replace("delisted: false", "delisted: true"),
         encoding="utf-8",
     )
-    assert check_market_pr(delisted_market)["delisted_artifacts"] == 1
+    assert check_market_pr(delisted_market)["delisted_artifacts"] == 34
     dist_delisted = tmp_path / "dist_delisted"
     (dist_delisted / "stale_dir").mkdir(parents=True)
     (dist_delisted / "stale_dir" / "old.txt").write_text("stale", encoding="utf-8")
@@ -584,10 +613,10 @@ def test_build_index_deterministic_sha256_and_delisted_exclusion(
     delisted_idx = build_market_index(delisted_market, dist_delisted, generated_at=ts)
     assert not (dist_delisted / "stale_dir").exists()
     assert not (dist_delisted / "stale_file.txt").exists()
-    assert sorted(a["id"] for a in delisted_idx["artifacts"]) == sorted(
+    assert sorted({a["id"] for a in delisted_idx["artifacts"]}) == sorted(
         expected_official_ids - {"ies.device.solar_pv_sample"}
     )
-    assert not (dist_delisted / "artifacts/ies.device.solar_pv_sample-r3.device.zip").exists()
+    assert not (dist_delisted / "artifacts/ies.device.solar_pv_sample-r4.device.zip").exists()
 
 
 def test_zero_iesplan_backend_imports() -> None:
@@ -613,7 +642,7 @@ def test_cli_check_pr_and_build_index(official_market: Path, tmp_path: Path) -> 
         check=False,
     )
     assert chk.returncode == 0, chk.stderr
-    assert json.loads(chk.stdout)["artifacts_checked"] == 28
+    assert json.loads(chk.stdout)["artifacts_checked"] == 63
 
     out_dir = tmp_path / "cli_dist"
     bld = subprocess.run(
@@ -634,7 +663,7 @@ def test_cli_check_pr_and_build_index(official_market: Path, tmp_path: Path) -> 
         check=False,
     )
     assert bld.returncode == 0, bld.stderr
-    assert json.loads(bld.stdout)["artifact_count"] == 28
+    assert json.loads(bld.stdout)["artifact_count"] == 30
     assert (out_dir / "index.json").is_file()
 
 
@@ -645,11 +674,11 @@ def test_cli_check_pr_and_build_index(official_market: Path, tmp_path: Path) -> 
 def test_real_docker_network_none_selftest(official_market: Path, tmp_path: Path) -> None:
     summary = check_market_pr(official_market, docker_selftest=True)
     assert summary["ok"] is True
-    assert summary["docker_tests_run"] == 13
+    assert summary["docker_tests_run"] == 15
 
     # Real Docker timeout cleanup: sleeping plugin with timeout_seconds=1 is forcibly removed
     slow_mkt = _copy_market(tmp_path / "slow_mkt")
-    plugin_dir = slow_mkt / "artifacts/ies/ies.evaluator.sample_carbon/1.1.0/plugin"
+    plugin_dir = slow_mkt / "artifacts/ies/ies.evaluator.sample_carbon/1.3.0/plugin"
     (plugin_dir / "evaluate.py").write_text(
         "import time\ntime.sleep(10)\n",
         encoding="utf-8",
@@ -674,7 +703,7 @@ def test_reference_plugin_boundary_and_clean_fixture_paths(tmp_path: Path) -> No
 
     # 2) economic_dispatch rejects raw frozen_series_inputs and detects roles from inline interfaces
     # independently of source_prototype
-    algo_manifest = SOURCE_ROOT / "artifacts/ies/ies.algorithm.economic_dispatch/1.1.0/plugin/plugin.yaml"
+    algo_manifest = SOURCE_ROOT / "artifacts/ies/ies.algorithm.economic_dispatch/1.1.1/plugin/plugin.yaml"
     bad_in = tmp_path / "algo_bad_in"
     bad_in.mkdir()
     (bad_in / "request.json").write_text(json.dumps({"parameters": {}}), encoding="utf-8")
@@ -942,7 +971,7 @@ def test_reference_plugin_boundary_and_clean_fixture_paths(tmp_path: Path) -> No
     )
 
     # 3) carbon_reliability ignores arbitrary instance-name substrings & reports null when no demand bound
-    eval_manifest = SOURCE_ROOT / "artifacts/ies/ies.evaluator.carbon_reliability/1.1.0/plugin/plugin.yaml"
+    eval_manifest = SOURCE_ROOT / "artifacts/ies/ies.evaluator.carbon_reliability/1.3.0/plugin/plugin.yaml"
     eval_in = tmp_path / "eval_unbound_in"
     eval_in.mkdir()
     (eval_in / "request.json").write_text(json.dumps({"parameters": {}}), encoding="utf-8")
@@ -1009,9 +1038,10 @@ def test_official_suite_bundle_and_export_and_inject_guard(tmp_path: Path) -> No
         pkg = suite1 / item["file"]
         assert pkg.read_bytes() == (suite2 / item["file"]).read_bytes()
         if item["kind"] == "device_model":
-            assert item["revision"] == 3
+            assert item["revision"] == 4
             assert pkg.name.endswith(".device.zip")
             with zipfile.ZipFile(pkg) as zf:
+                assert not any(name.startswith("data/") for name in zf.namelist())
                 model = load_safe_yaml(
                     zf.read(f"{item['id']}.device.yaml").decode("utf-8"),
                 )
@@ -1024,7 +1054,7 @@ def test_official_suite_bundle_and_export_and_inject_guard(tmp_path: Path) -> No
     target_repo = tmp_path / "standalone_market"
     summary = export_official_artifacts(SOURCE_ROOT, target_repo, verify=True, docker_selftest=False)
     assert summary["ok"] is True
-    assert summary["exported_count"] == 28
+    assert summary["exported_count"] == 63
     assert list((target_repo / "artifacts" / "ies").rglob("official_inject.yaml")) == []
     assert (
         target_repo / "artifacts/ies/ies.generator.highs_milp/1.3.1/plugin/_ies_shared/finance_rules.py"
@@ -1054,8 +1084,8 @@ def test_official_suite_bundle_and_export_and_inject_guard(tmp_path: Path) -> No
         ),
         encoding="utf-8",
     )
-    src_eval = bad_mkt / "artifacts/ies/ies.evaluator.sample_carbon/1.1.0"
-    acme_art = bad_mkt / "artifacts/acme/acme.evaluator.evil/1.1.0"
+    src_eval = bad_mkt / "artifacts/ies/ies.evaluator.sample_carbon/1.3.0"
+    acme_art = bad_mkt / "artifacts/acme/acme.evaluator.evil/1.3.0"
     shutil.copytree(src_eval, acme_art)
     (acme_art / "meta.yaml").write_text(
         (acme_art / "meta.yaml")
@@ -1141,9 +1171,9 @@ def test_incremental_base_ref_decouples_suspended_publisher_and_delisted(
     """PR check with --base-ref blocks new/edited artifacts by suspended publishers,
     while allowing admin PRs that only edit publishers.yaml or set delisted: true."""
     repo = _copy_market(tmp_path / "git_market")
-    seed_dev_dir = SOURCE_ROOT / "artifacts" / "ies" / "ies.device.solar_pv_sample" / "r3"
+    seed_dev_dir = SOURCE_ROOT / "artifacts" / "ies" / "ies.device.solar_pv_sample" / "r4"
     seed_meta_text = (seed_dev_dir / "meta.yaml").read_text(encoding="utf-8").replace(
-        "revision: 3", "revision: 1"
+        "revision: 4", "revision: 1"
     )
     seed_yaml_text = (seed_dev_dir / "ies.device.solar_pv_sample.device.yaml").read_text(encoding="utf-8")
 
@@ -1162,7 +1192,6 @@ def test_incremental_base_ref_decouples_suspended_publisher_and_delisted(
         seed_yaml_text.replace("ies.device.solar_pv_sample", "acme.device.pump"),
         encoding="utf-8",
     )
-    shutil.copytree(seed_dev_dir / "data", acme_r1 / "data")
     (acme_r1 / "README.md").write_text("# ACME Pump r1\n", encoding="utf-8")
 
     diff_state: dict[str, bytes] = {"stdout": b""}
@@ -1196,7 +1225,7 @@ def test_incremental_base_ref_decouples_suspended_publisher_and_delisted(
         r1_meta_active.replace("delisted: false", "delisted: true"), encoding="utf-8"
     )
     diff_state["stdout"] = f"M\x00{rel_r1_meta}\x00".encode()
-    assert check_market_pr(repo, base_ref="main")["delisted_artifacts"] == 1
+    assert check_market_pr(repo, base_ref="main")["delisted_artifacts"] == 34
 
     # 3) Modifying published r1 -> REJECTED (immutable); adding r2 while suspended -> REJECTED
     (acme_r1 / "meta.yaml").write_text(r1_meta_active, encoding="utf-8")
@@ -1213,12 +1242,10 @@ def test_incremental_base_ref_decouples_suspended_publisher_and_delisted(
         (acme_r1 / "acme.device.pump.device.yaml").read_text(encoding="utf-8"),
         encoding="utf-8",
     )
-    shutil.copytree(acme_r1 / "data", acme_r2 / "data")
     (acme_r2 / "README.md").write_text("# ACME Pump r2\n", encoding="utf-8")
     diff_state["stdout"] = (
         b"A\x00artifacts/acme/acme.device.pump/r2/meta.yaml\x00"
         b"A\x00artifacts/acme/acme.device.pump/r2/acme.device.pump.device.yaml\x00"
-        b"A\x00artifacts/acme/acme.device.pump/r2/data/typical_solar_1h.data.csv\x00"
     )
     with pytest.raises(MarketValidationError, match="explicit status='active'"):
         check_market_pr(repo, base_ref="main")
@@ -1228,9 +1255,9 @@ def test_incremental_base_ref_decouples_suspended_publisher_and_delisted(
 def test_incremental_base_ref_real_git_repo(tmp_path: Path) -> None:
     """Real git CLI end-to-end verification of `--base-ref` diff & `git show` behavior."""
     repo = _copy_market(tmp_path / "real_git_market")
-    seed_dev_dir = SOURCE_ROOT / "artifacts" / "ies" / "ies.device.solar_pv_sample" / "r3"
+    seed_dev_dir = SOURCE_ROOT / "artifacts" / "ies" / "ies.device.solar_pv_sample" / "r4"
     seed_meta_text = (seed_dev_dir / "meta.yaml").read_text(encoding="utf-8").replace(
-        "revision: 3", "revision: 1"
+        "revision: 4", "revision: 1"
     )
     seed_yaml_text = (seed_dev_dir / "ies.device.solar_pv_sample.device.yaml").read_text(encoding="utf-8")
 
@@ -1251,7 +1278,6 @@ def test_incremental_base_ref_real_git_repo(tmp_path: Path) -> None:
         seed_yaml_text.replace("ies.device.solar_pv_sample", "acme.device.pump"),
         encoding="utf-8",
     )
-    shutil.copytree(seed_dev_dir / "data", acme_r1 / "data")
     (acme_r1 / "README.md").write_text("# ACME Pump r1\n", encoding="utf-8")
 
     def git(*args: str) -> None:
@@ -1283,7 +1309,7 @@ def test_incremental_base_ref_real_git_repo(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     git("commit", "-am", "delist acme r1")
-    assert check_market_pr(repo, base_ref="main")["delisted_artifacts"] == 1
+    assert check_market_pr(repo, base_ref="main")["delisted_artifacts"] == 34
 
     git("checkout", "-b", "acme-new-r2", "main")
     acme_r2 = repo / "artifacts" / "acme" / "acme.device.pump" / "r2"
@@ -1299,7 +1325,6 @@ def test_incremental_base_ref_real_git_repo(tmp_path: Path) -> None:
         (acme_r1 / "acme.device.pump.device.yaml").read_text(encoding="utf-8"),
         encoding="utf-8",
     )
-    shutil.copytree(acme_r1 / "data", acme_r2 / "data")
     (acme_r2 / "README.md").write_text("# ACME Pump r2\n", encoding="utf-8")
     git("add", ".")
     git("commit", "-m", "submit acme r2 while suspended")
@@ -1312,9 +1337,9 @@ def test_pr_immutability_and_submission_ownership_real_git_repo(tmp_path: Path) 
     """Real git verification of published-version immutability, registry diff guards,
     and pre-merge maintainer ownership re-checks against main."""
     repo = _copy_market(tmp_path / "immutability_git_market")
-    seed_dev_dir = SOURCE_ROOT / "artifacts" / "ies" / "ies.device.solar_pv_sample" / "r3"
+    seed_dev_dir = SOURCE_ROOT / "artifacts" / "ies" / "ies.device.solar_pv_sample" / "r4"
     seed_meta_text = (seed_dev_dir / "meta.yaml").read_text(encoding="utf-8").replace(
-        "revision: 3", "revision: 1"
+        "revision: 4", "revision: 1"
     )
     seed_yaml_text = (seed_dev_dir / "ies.device.solar_pv_sample.device.yaml").read_text(
         encoding="utf-8"
@@ -1347,7 +1372,6 @@ def test_pr_immutability_and_submission_ownership_real_git_repo(tmp_path: Path) 
     r1_yaml = seed_yaml_text.replace("ies.device.solar_pv_sample", "acme.device.pump")
     (acme_r1 / "meta.yaml").write_text(r1_meta, encoding="utf-8")
     (acme_r1 / "acme.device.pump.device.yaml").write_text(r1_yaml, encoding="utf-8")
-    shutil.copytree(seed_dev_dir / "data", acme_r1 / "data")
     (acme_r1 / "README.md").write_text("# ACME Pump r1\n", encoding="utf-8")
 
     def git(*args: str) -> None:
@@ -1381,7 +1405,6 @@ def test_pr_immutability_and_submission_ownership_real_git_repo(tmp_path: Path) 
     acme_r2.mkdir(parents=True)
     (acme_r2 / "meta.yaml").write_text(r1_meta.replace("revision: 1", "revision: 2"), encoding="utf-8")
     (acme_r2 / "acme.device.pump.device.yaml").write_text(r1_yaml, encoding="utf-8")
-    shutil.copytree(seed_dev_dir / "data", acme_r2 / "data")
     (acme_r2 / "README.md").write_text("# ACME Pump r2\n", encoding="utf-8")
     git("add", ".")
     git("commit", "-m", "submit acme r2")
@@ -1461,7 +1484,6 @@ def test_pr_immutability_and_submission_ownership_real_git_repo(tmp_path: Path) 
     (beta_r1 / "beta.device.pump.device.yaml").write_text(
         r1_yaml.replace("acme.device.pump", "beta.device.pump"), encoding="utf-8"
     )
-    shutil.copytree(seed_dev_dir / "data", beta_r1 / "data")
     (beta_r1 / "README.md").write_text("# Beta Pump r1\n", encoding="utf-8")
     git("add", ".")
     git("commit", "-m", "register beta and submit r1")
@@ -1494,16 +1516,14 @@ def test_pr_immutability_and_submission_ownership_real_git_repo(tmp_path: Path) 
         )
 
 
-def test_official_artifacts_bilingual_docs_media_and_unsafe_svg_rejection(
-    official_market: Path, tmp_path: Path
-) -> None:
+def test_official_artifacts_bilingual_docs_media_and_unsafe_svg_rejection(tmp_path: Path) -> None:
     from pies_market._contracts import validate_plugin_package
     from pies_market.official_suite import build_official_suite_bundle
 
     dist = tmp_path / "dist_media"
-    idx = build_market_index(official_market, dist, generated_at="2026-12-12T00:00:00Z")
+    idx = build_market_index(SOURCE_ROOT, dist, generated_at="2026-12-12T00:00:00Z")
     validate_market_index(idx)
-    assert len(idx["artifacts"]) == 28
+    assert len(idx["artifacts"]) == 30
     for entry in idx["artifacts"]:
         assert (dist / entry["readme_url"]).is_file()
         assert (dist / entry["readme_zh_url"]).is_file()
@@ -1516,7 +1536,7 @@ def test_official_artifacts_bilingual_docs_media_and_unsafe_svg_rejection(
 
     suite_dir = tmp_path / "suite_docs"
     manifest = build_official_suite_bundle(SOURCE_ROOT, suite_dir)
-    assert len(manifest["artifacts"]) == 19
+    assert len(manifest["artifacts"]) == 21
     for item in manifest["artifacts"]:
         docs = item["docs"]
         for key in ("readme_en", "readme_zh", "changelog_en", "changelog_zh"):
@@ -1526,7 +1546,7 @@ def test_official_artifacts_bilingual_docs_media_and_unsafe_svg_rejection(
 
     # Unsafe SVG containing <script> must be rejected during market scan and plugin packaging
     bad_market = _copy_market(tmp_path / "bad_svg_market")
-    bad_svg = bad_market / "artifacts/ies/ies.device.heat_pump/r3/assets/overview.svg"
+    bad_svg = bad_market / "artifacts/ies/ies.device.heat_pump/r4/assets/overview.svg"
     bad_svg.write_text(
         '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>',
         encoding="utf-8",
@@ -1534,7 +1554,7 @@ def test_official_artifacts_bilingual_docs_media_and_unsafe_svg_rejection(
     with pytest.raises(MarketError, match="forbidden active/scriptable SVG"):
         check_market_pr(bad_market)
 
-    bad_plugin_dir = bad_market / "artifacts/ies/ies.data_generator.naive/1.0.0/plugin"
+    bad_plugin_dir = bad_market / "artifacts/ies/ies.data_generator.naive/2.0.0/plugin"
     (bad_plugin_dir / "assets/overview.svg").write_text(
         '<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>', encoding="utf-8"
     )
@@ -1565,20 +1585,939 @@ def test_official_artifacts_bilingual_docs_media_and_unsafe_svg_rejection(
 
 
 @pytest.mark.parametrize(
-    ("slug", "schema", "bad_row", "reason"),
+    ("slug", "version", "schema", "bad_row", "reason"),
     [
-        ("tou_tariff", "ies.price-series", "0,nan", "non-finite"),
-        ("naive", "ies.device-data", "1,10", "non-contiguous"),
-        ("seasonal_joint", "ies.device-data", "0,10", "column count"),
+        ("tou_tariff", "3.0.0", "ies.device-data", "0,nan", "non-finite"),
+        ("naive", "2.0.0", "ies.device-data", "1,10", "non-contiguous"),
+        ("seasonal_joint", "2.0.0", "ies.device-data", "0,10", "column count"),
     ],
 )
-def test_generator_output_contract_rejects_bad_rows(tmp_path, slug, schema, bad_row, reason):
+def test_generator_output_contract_rejects_bad_rows(tmp_path, slug, version, schema, bad_row, reason):
     from pies_market._contracts import validate_stage_outputs
 
-    plugin = SOURCE_ROOT / "artifacts/ies" / f"ies.data_generator.{slug}" / "1.0.0/plugin"
+    plugin = SOURCE_ROOT / "artifacts/ies" / f"ies.data_generator.{slug}" / version / "plugin"
     lines = (plugin / "tests/minimal/expected/output.csv").read_text(encoding="utf-8").splitlines()
     first = next(i for i, row in enumerate(lines) if row.startswith("0,"))
     lines[first] = bad_row
     (tmp_path / "output.csv").write_text("\n".join(lines), encoding="utf-8")
     with pytest.raises(MarketError, match=reason):
         validate_stage_outputs("data_generator", tmp_path, produces=[f"{schema}@1.0.0"])
+
+
+def test_regional_economics_validation_csv_isolation_and_market_summary(tmp_path: Path) -> None:
+    import copy
+
+    from pies_market.device_validate import build_device_summary
+
+    base_doc = {
+        "schema": "ies.device-model",
+        "schema_version": "1.0.0",
+        "device": {
+            "id": "acme.device.multi_region_grid",
+            "names": {"zh-CN": "多地区电网", "en-US": "Multi-Region Grid"},
+            "category": "boundary",
+            "tier": "specialized",
+        },
+        "asset_origin": "existing",
+        "properties": {"max_kw": {"value": 1000, "unit": "kW"}},
+        "interfaces": {
+            "elec_in": {
+                "type": "out",
+                "carrier": "electricity",
+                "unit": "kW",
+                "valid_range": {"minimum": 0, "maximum": {"property_ref": "max_kw"}},
+            }
+        },
+        "equations": {"variables": {}, "relations": []},
+        "regional_economics": {
+            "CN-Mainland": {
+                "price_basis": "tax_inclusive",
+                "energy_tariffs": {
+                    "elec_in": {
+                        "direction": "purchase",
+                        "tax_category": "power_trade",
+                        "pricing": {
+                            "kind": "constant",
+                            "value": {"value": "0.65", "unit": "CNY/kWh"},
+                        },
+                    }
+                },
+            },
+            "US": {
+                "price_basis": "tax_exclusive",
+                "energy_tariffs": {
+                    "elec_in": {
+                        "direction": "purchase",
+                        "tax_category": "energy_purchase_tax",
+                        "pricing": {
+                            "kind": "constant",
+                            "value": {"value": "0.12", "unit": "USD/kWh"},
+                        },
+                    }
+                },
+            },
+        },
+    }
+    validated = validate_device_model_mapping(base_doc)
+    summary = build_device_summary(validated)
+    assert summary["has_economics"] is True
+    assert "economics_summary" not in summary
+    assert "seed_datasets" not in summary
+    assert summary["supported_regions"] == ["CN-Mainland", "US"]
+    assert summary["regional_economics_summary"]["CN-Mainland"]["currency"] == "CNY"
+    assert summary["regional_economics_summary"]["CN-Mainland"]["price_basis"] == "tax_inclusive"
+    assert summary["regional_economics_summary"]["US"]["currency"] == "USD"
+    assert summary["regional_economics_summary"]["US"]["price_basis"] == "tax_exclusive"
+
+    # Reject retired single-block economics (standalone or alongside regional_economics)
+    single_only = copy.deepcopy(base_doc)
+    del single_only["regional_economics"]
+    single_only["economics"] = copy.deepcopy(base_doc["regional_economics"]["CN-Mainland"])
+    with pytest.raises(MarketError):
+        validate_device_model_mapping(single_only)
+
+    both = copy.deepcopy(base_doc)
+    both["economics"] = {"price_basis": "tax_inclusive"}
+    with pytest.raises(MarketError):
+        validate_device_model_mapping(both)
+
+    # Reject time_series / path pricing in device prototype
+    ts_pricing = copy.deepcopy(base_doc)
+    ts_pricing["regional_economics"]["CN-Mainland"]["energy_tariffs"]["elec_in"]["pricing"] = {
+        "kind": "time_series",
+        "mode": "data_full",
+        "path": "data/cn_tou.price.csv",
+    }
+    with pytest.raises(MarketError):
+        validate_device_model_mapping(ts_pricing)
+
+    # Reject bundled data/*.csv directory in active market device artifact
+    bad_csv_market = _copy_market(tmp_path / "bad_csv_market")
+    data_dir = bad_csv_market / "artifacts/ies/ies.device.pv/r4/data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    (data_dir / "seed.csv").write_text("step,v\n0,1.0\n", encoding="utf-8")
+    with pytest.raises(MarketError, match="Unauthorized entry"):
+        check_market_pr(bad_csv_market, docker_selftest=False)
+
+    # Reject CUSTOM key, invalid region code, nested quote_region, missing price_basis
+    for bad_key in ("CUSTOM", "cn-mainland", "USA", "12"):
+        bad = copy.deepcopy(base_doc)
+        bad["regional_economics"] = {bad_key: copy.deepcopy(base_doc["regional_economics"]["US"])}
+        with pytest.raises(MarketError):
+            validate_device_model_mapping(bad)
+
+    nested_qr = copy.deepcopy(base_doc)
+    nested_qr["regional_economics"]["US"]["quote_region"] = "US"
+    with pytest.raises(MarketError):
+        validate_device_model_mapping(nested_qr)
+
+    missing_pb = copy.deepcopy(base_doc)
+    del missing_pb["regional_economics"]["US"]["price_basis"]
+    with pytest.raises(MarketError):
+        validate_device_model_mapping(missing_pb)
+
+
+def test_delisted_skips_tightened_schema_while_active_rejects_deprecated_fields(
+    tmp_path: Path,
+) -> None:
+    """ADR-0024: delisted 归档仅验 meta 与源存在性，活跃产物严格拦截 advanced/tests[].input/sdk。"""
+    # 1. Real market contains delisted 1.4.0 & 1.16.1 (which retain frozen advanced.streaming_bundle)
+    #    and passes check_market_pr cleanly.
+    res = check_market_pr(SOURCE_ROOT, docker_selftest=False)
+    assert res["ok"] is True
+    assert res["delisted_artifacts"] == 33
+
+    # 2. Active plugin with retired `advanced.streaming_bundle` is strictly rejected
+    bad_adv = _copy_market(tmp_path / "active_adv")
+    solver_yaml = bad_adv / "artifacts/ies/ies.solver.highs/1.16.2/plugin/plugin.yaml"
+    solver_yaml.write_text(
+        solver_yaml.read_text(encoding="utf-8") + "advanced:\n  streaming_bundle: true\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(MarketError, match="advanced"):
+        check_market_pr(bad_adv, docker_selftest=False)
+
+    # 3. Active plugin with retired single-file `tests[].input` is strictly rejected
+    bad_input = _copy_market(tmp_path / "active_tests_input")
+    solver_yaml2 = bad_input / "artifacts/ies/ies.solver.highs/1.16.2/plugin/plugin.yaml"
+    solver_yaml2.write_text(
+        solver_yaml2.read_text(encoding="utf-8").replace(
+            "in: tests/minimal_mps/in", "input: tests/minimal_mps/in"
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(MarketError):
+        check_market_pr(bad_input, docker_selftest=False)
+
+    # 4. Active artifact with retired `compatibility.sdk` in meta.yaml is strictly rejected
+    bad_sdk = _copy_market(tmp_path / "active_compat_sdk")
+    solver_meta = bad_sdk / "artifacts/ies/ies.solver.highs/1.16.2/meta.yaml"
+    solver_meta.write_text(
+        solver_meta.read_text(encoding="utf-8").replace(
+            "  pies: '>=2.0.0,<3.0.0'\n",
+            "  pies: '>=2.0.0,<3.0.0'\n  sdk: '>=1.0.0'\n",
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(MarketError, match="sdk"):
+        check_market_pr(bad_sdk, docker_selftest=False)
+
+
+def test_migration_entrypoint_rejects_illegal_paths_and_flags(tmp_path: Path) -> None:
+    """Market validator rejects missing, absolute, traversal, inline-flag, and invalid migration specs."""
+    from pies_market._contracts import validate_plugin_package
+
+    src = SOURCE_ROOT / "artifacts/ies/ies.data_generator.naive/2.0.0/plugin"
+    valid_dir = tmp_path / "valid_mig"
+    shutil.copytree(src, valid_dir)
+    valid_res = validate_plugin_package(valid_dir, require_market_fields=True)
+    assert valid_res["plugin_id"] == "ies.data_generator.naive"
+
+    bad_entrypoints: list[list[str]] = [
+        ["python3", "missing_migrate.py"],
+        ["python3", "/etc/passwd"],
+        ["/usr/bin/python3", "migrate.py"],
+        ["python3", "../migrate.py"],
+        ["python3", "./../migrate.py"],
+        ["python3", "sub\\migrate.py"],
+        ["python3", "-c", "print(1)"],
+        ["python3", "-m", "migrate"],
+        ["python3"],
+    ]
+    base_yaml = (src / "plugin.yaml").read_text(encoding="utf-8")
+    for idx, bad_cmd in enumerate(bad_entrypoints):
+        case_dir = tmp_path / f"bad_mig_{idx}"
+        shutil.copytree(src, case_dir)
+        manifest = load_safe_yaml(base_yaml)
+        manifest["migration"]["entrypoint"] = bad_cmd
+        (case_dir / "plugin.yaml").write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
+        with pytest.raises(MarketError):
+            validate_plugin_package(case_dir, require_market_fields=True)
+
+    # Invalid migration.from_versions syntax is also rejected
+    bad_ver_dir = tmp_path / "bad_mig_ver"
+    shutil.copytree(src, bad_ver_dir)
+    manifest = load_safe_yaml(base_yaml)
+    manifest["migration"]["from_versions"] = "not-a-semver"
+    (bad_ver_dir / "plugin.yaml").write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
+    with pytest.raises(MarketError):
+        validate_plugin_package(bad_ver_dir, require_market_fields=True)
+
+
+def _run_plugin_script(script: Path, work_in: Path, work_out: Path) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, str(script)],
+        env={**os.environ, "PIES_WORK_IN": str(work_in), "PIES_WORK_OUT": str(work_out)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def test_naive_v2_periodic_growth_and_migration(tmp_path: Path) -> None:
+    """`naive@2.0.0` supports day/week/year growth, rejects non-multiples, and migrates 1.x."""
+    from pies_market._contracts import validate_stage_outputs
+
+    plugin_dir = SOURCE_ROOT / "artifacts/ies/ies.data_generator.naive/2.0.0/plugin"
+    gen_script = plugin_dir / "generate.py"
+    mig_script = plugin_dir / "migrate.py"
+
+    def _run_naive(
+        case: str,
+        *,
+        src_vals: list[float],
+        horizon: int,
+        start_year: int,
+        params: dict[str, object],
+    ) -> tuple[subprocess.CompletedProcess[str], Path]:
+        w_in = tmp_path / f"{case}_in"
+        w_out = tmp_path / f"{case}_out"
+        (w_in / "inputs").mkdir(parents=True)
+        src_lines = [
+            "# schema: ies.device-data",
+            "# schema_version: 1.0.0",
+            "# dataset_id: src_1",
+            "# source_mode: data_raw",
+            "# resolution: 1h",
+            "# unit.load: kW",
+            "step,load",
+            *[f"{i},{v}" for i, v in enumerate(src_vals)],
+        ]
+        (w_in / "inputs" / "ref_0.csv").write_text("\n".join(src_lines) + "\n", encoding="utf-8")
+        (w_in / "context.json").write_text(
+            json.dumps(
+                {
+                    "schema": "ies.data-generator-input",
+                    "schema_version": "1.0.0",
+                    "target_dataset_id": 10,
+                    "output_csv_dataset_id": "dataset_10",
+                    "project_baseline": {
+                        "resolution": "1h",
+                        "start_year": start_year,
+                        "operation_years": max(1, horizon // 8760),
+                        "scenario_mode": "single",
+                        "step_duration_hours": 1.0,
+                        "horizon_point_count": horizon,
+                    },
+                    "expected_output": {
+                        "schema": "ies.device-data",
+                        "resolution": "1h",
+                        "source_mode": "data_full",
+                        "columns": [{"name": "load", "unit": "kW"}],
+                    },
+                    "resolved_references": [
+                        {
+                            "slot": "ref_0",
+                            "param_path": "source",
+                            "dataset_id": 1,
+                            "column": "load",
+                            "resolution": "1h",
+                            "input_path": "/work/in/inputs/ref_0.csv",
+                        }
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        (w_in / "parameters.json").write_text(json.dumps(params), encoding="utf-8")
+        return _run_plugin_script(gen_script, w_in, w_out), w_out
+
+    def _read_vals(out_dir: Path) -> list[float]:
+        rows = [
+            ln.split(",")[1]
+            for ln in (out_dir / "output.csv").read_text(encoding="utf-8").splitlines()
+            if ln and not ln.startswith("#") and not ln.startswith("step,")
+        ]
+        return [float(x) for x in rows]
+
+    # 1. Daily growth (24h source over 48h, scale=2.0, multiplier=1.1)
+    proc, out_day = _run_naive(
+        "day",
+        src_vals=[10.0 + i for i in range(24)],
+        horizon=48,
+        start_year=2025,
+        params={
+            "source": {"dataset_id": 1, "column": "load"},
+            "scale": 2.0,
+            "enable_periodic_growth": True,
+            "growth_period": "day",
+            "period_multiplier": 1.1,
+        },
+    )
+    assert proc.returncode == 0, proc.stderr
+    validate_stage_outputs("data_generator", out_day, produces=["ies.device-data@1.0.0"])
+    day_vals = _read_vals(out_day)
+    assert day_vals[0] == pytest.approx(20.0)
+    assert day_vals[24] == pytest.approx(22.0)
+
+    # 2. Weekly growth (24h source over 14d = 336h, multiplier=1.05)
+    proc, out_week = _run_naive(
+        "week",
+        src_vals=[100.0] * 24,
+        horizon=336,
+        start_year=2025,
+        params={
+            "source": {"dataset_id": 1, "column": "load"},
+            "scale": 1.0,
+            "enable_periodic_growth": True,
+            "growth_period": "week",
+            "period_multiplier": 1.05,
+        },
+    )
+    assert proc.returncode == 0, proc.stderr
+    week_vals = _read_vals(out_week)
+    assert week_vals[167] == pytest.approx(100.0)
+    assert week_vals[168] == pytest.approx(105.0)
+
+    # 3. Yearly growth across leap year 2024 (366d=8784h) -> 2025 (365d=8760h)
+    proc, out_year = _run_naive(
+        "year_leap",
+        src_vals=[50.0] * 24,
+        horizon=8784 + 8760,
+        start_year=2024,
+        params={
+            "source": {"dataset_id": 1, "column": "load"},
+            "scale": 1.0,
+            "enable_periodic_growth": True,
+            "growth_period": "year",
+            "period_multiplier": 1.1,
+        },
+    )
+    assert proc.returncode == 0, proc.stderr
+    year_vals = _read_vals(out_year)
+    assert year_vals[8760] == pytest.approx(50.0)   # 2024-12-31 00:00 still year 0
+    assert year_vals[8784] == pytest.approx(55.0)   # 2025-01-01 00:00 enters year 1
+
+    # 4. Non-multiple period fails when enabled, passes when disabled
+    proc_bad, _ = _run_naive(
+        "non_multiple",
+        src_vals=[10.0] * 5,
+        horizon=24,
+        start_year=2025,
+        params={
+            "source": {"dataset_id": 1, "column": "load"},
+            "enable_periodic_growth": True,
+            "growth_period": "day",
+            "period_multiplier": 1.1,
+        },
+    )
+    assert proc_bad.returncode != 0
+    assert "integer multiple" in proc_bad.stderr
+
+    proc_disabled, _ = _run_naive(
+        "disabled_bypass",
+        src_vals=[10.0] * 5,
+        horizon=24,
+        start_year=2025,
+        params={
+            "source": {"dataset_id": 1, "column": "load"},
+            "enable_periodic_growth": False,
+            "growth_period": "day",
+            "period_multiplier": 1.1,
+        },
+    )
+    assert proc_disabled.returncode == 0, proc_disabled.stderr
+
+    # 5. 1.x migration: carry_last retired, non-zero & zero annual_growth_rate mapped cleanly
+    src_ref = {"dataset_id": 1, "column": "load"}
+    for tag, legacy, expected in (
+        (
+            "growth",
+            {"source": src_ref, "method": "carry_last", "scale": 1.2, "annual_growth_rate": 0.05},
+            {
+                "source": src_ref,
+                "scale": 1.2,
+                "enable_periodic_growth": True,
+                "growth_period": "year",
+                "period_multiplier": 1.05,
+            },
+        ),
+        (
+            "zero",
+            {
+                "source": src_ref,
+                "method": "repeat_cycle",
+                "output_mode": "data_repeat",
+                "repeat_span": "day",
+                "annual_growth_rate": 0.0,
+            },
+            {
+                "source": src_ref,
+                "enable_periodic_growth": False,
+                "growth_period": "year",
+                "period_multiplier": 1.0,
+            },
+        ),
+    ):
+        m_in = tmp_path / f"mig_{tag}_in"
+        m_out = tmp_path / f"mig_{tag}_out"
+        m_in.mkdir()
+        (m_in / "migration_request.json").write_text(
+            json.dumps({"from_version": "1.0.0", "to_version": "2.0.0", "parameters": legacy}),
+            encoding="utf-8",
+        )
+        m_proc = _run_plugin_script(mig_script, m_in, m_out)
+        assert m_proc.returncode == 0, m_proc.stderr
+        actual = json.loads((m_out / "migration_result.json").read_text(encoding="utf-8"))
+        assert actual == {"parameters": expected}
+
+
+def test_tou_tariff_v3_custom_30min_negative_price_and_migration(tmp_path: Path) -> None:
+    """`tou_tariff@3.0.0` supports 30min wrap-around & negative prices, rejects 1h :30, migrates <3.0.0."""
+    from pies_market._contracts import validate_stage_outputs
+
+    plugin_dir = SOURCE_ROOT / "artifacts/ies/ies.data_generator.tou_tariff/3.0.0/plugin"
+    gen_script = plugin_dir / "generate.py"
+    mig_script = plugin_dir / "migrate.py"
+
+    custom_periods = [
+        {"label": "深谷", "start": "23:30", "end": "06:30", "price": 0.25},
+        {"label": "平段", "start": "06:30", "end": "11:30", "price": 0.60},
+        {"label": "负电价", "start": "11:30", "end": "14:30", "price": -0.15},
+        {"label": "尖峰", "start": "14:30", "end": "23:30", "price": 1.30},
+    ]
+
+    def _run_tou(
+        case: str,
+        *,
+        resolution: str,
+        step_hours: float,
+        horizon: int,
+        params: dict[str, object],
+    ) -> tuple[subprocess.CompletedProcess[str], Path]:
+        w_in = tmp_path / f"tou_{case}_in"
+        w_out = tmp_path / f"tou_{case}_out"
+        w_in.mkdir()
+        (w_in / "context.json").write_text(
+            json.dumps(
+                {
+                    "schema": "ies.data-generator-input",
+                    "schema_version": "1.0.0",
+                    "target_dataset_id": 20,
+                    "output_csv_dataset_id": "dataset_20",
+                    "project_baseline": {
+                        "resolution": resolution,
+                        "start_year": 2025,
+                        "operation_years": 2,
+                        "scenario_mode": "single",
+                        "step_duration_hours": step_hours,
+                        "horizon_point_count": horizon,
+                    },
+                    "expected_output": {
+                        "schema": "ies.device-data",
+                        "resolution": resolution,
+                        "source_mode": "data_full",
+                        "columns": [{"name": "price", "unit": "CNY/kWh"}],
+                    },
+                    "resolved_references": [],
+                }
+            ),
+            encoding="utf-8",
+        )
+        (w_in / "parameters.json").write_text(json.dumps(params), encoding="utf-8")
+        return _run_plugin_script(gen_script, w_in, w_out), w_out
+
+    # 1. Custom 30min schedule with negative price & annual escalation across year boundary
+    proc_30, out_30 = _run_tou(
+        "30min_neg",
+        resolution="30min",
+        step_hours=0.5,
+        horizon=17520 + 48,
+        params={"unit": "CNY/kWh", "periods": custom_periods, "annual_escalation": 0.1},
+    )
+    assert proc_30.returncode == 0, proc_30.stderr
+    validate_stage_outputs("data_generator", out_30, produces=["ies.device-data@1.0.0"])
+    vals_30 = [
+        float(ln.split(",")[1])
+        for ln in (out_30 / "output.csv").read_text(encoding="utf-8").splitlines()
+        if ln and not ln.startswith("#") and not ln.startswith("step,")
+    ]
+    assert vals_30[0] == pytest.approx(0.25)        # 00:00 (wrap-around 23:30-06:30)
+    assert vals_30[12] == pytest.approx(0.25)       # 06:00
+    assert vals_30[13] == pytest.approx(0.60)       # 06:30
+    assert vals_30[23] == pytest.approx(-0.15)      # 11:30 negative price preserved!
+    assert vals_30[47] == pytest.approx(0.25)       # 23:30 wrap-around start
+    assert vals_30[17520 + 23] == pytest.approx(-0.165)  # Year 2 escalated negative price
+
+    # 2. 1h resolution rejects :30 boundaries
+    proc_1h_bad, _ = _run_tou(
+        "1h_halfhour",
+        resolution="1h",
+        step_hours=1.0,
+        horizon=24,
+        params={"unit": "CNY/kWh", "periods": custom_periods},
+    )
+    assert proc_1h_bad.returncode != 0
+    assert ":30" in proc_1h_bad.stderr
+
+    # 3. Migration <3.0.0 produces valid 6-period schedule accepted by generate.py
+    m_in = tmp_path / "tou_mig_in"
+    m_out = tmp_path / "tou_mig_out"
+    m_in.mkdir()
+    (m_in / "migration_request.json").write_text(
+        json.dumps(
+            {
+                "from_version": "2.0.0",
+                "to_version": "3.0.0",
+                "parameters": {
+                    "unit": "CNY/kWh",
+                    "valley_price": 0.28,
+                    "flat_price": 0.66,
+                    "peak_price": 1.12,
+                    "annual_escalation": 0.0,
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    m_proc = _run_plugin_script(mig_script, m_in, m_out)
+    assert m_proc.returncode == 0, m_proc.stderr
+    migrated = json.loads((m_out / "migration_result.json").read_text(encoding="utf-8"))["parameters"]
+    proc_mig, out_mig = _run_tou("migrated", resolution="1h", step_hours=1.0, horizon=24, params=migrated)
+    assert proc_mig.returncode == 0, proc_mig.stderr
+    validate_stage_outputs("data_generator", out_mig, produces=["ies.device-data@1.0.0"])
+
+
+def test_market_validator_accepts_nullable_properties_and_minimum_ref_fallback() -> None:
+    """Market validator accepts value: null, preserves null in summary, and checks min ref fallback."""
+    from pies_market.device_validate import (
+        build_device_summary,
+        validate_device_model_file,
+        validate_device_model_mapping,
+    )
+
+    doc = {
+        "schema": "ies.device-model",
+        "schema_version": "1.0.0",
+        "device": {
+            "id": "acme.device.null_market_test",
+            "category": "boundary",
+            "tier": "generic",
+            "names": {"zh-CN": "市场可空测试", "en-US": "Market Nullable Test"},
+        },
+        "asset_origin": "existing",
+        "properties": {
+            "min_import_kw": {
+                "value": None,
+                "unit": "kW",
+                "valid_range": {"minimum": 0, "maximum": 500},
+            },
+            "max_import_kw": {
+                "value": None,
+                "unit": "kW",
+                "valid_range": {"minimum": 0, "maximum": 500},
+            },
+        },
+        "interfaces": {
+            "elec_out": {
+                "type": "out",
+                "carrier": "electricity",
+                "unit": "kW",
+                "valid_range": {
+                    "minimum": {"property_ref": "min_import_kw"},
+                    "maximum": {"property_ref": "max_import_kw"},
+                },
+            }
+        },
+        "equations": {"variables": {}, "relations": []},
+        "regional_economics": {
+            "CN": {
+                "price_basis": "tax_inclusive",
+                "energy_tariffs": {
+                    "elec_out": {
+                        "direction": "purchase",
+                        "tax_category": "op_elec",
+                        "pricing": {
+                            "kind": "constant",
+                            "value": {"value": "0.5", "unit": "CNY/kWh"},
+                        },
+                    }
+                },
+            }
+        },
+    }
+    validated = validate_device_model_mapping(doc)
+    summary = build_device_summary(validated)
+    props_by_id = {p["id"]: p for p in summary["key_properties"]}
+    assert props_by_id["min_import_kw"]["value"] is None
+    assert props_by_id["max_import_kw"]["value"] is None
+
+    # Negative minimum on referenced null property is rejected
+    bad_doc = json.loads(json.dumps(doc))
+    bad_doc["properties"]["min_import_kw"]["valid_range"]["minimum"] = -1
+    with pytest.raises(MarketError, match="non-negative lower bound"):
+        validate_device_model_mapping(bad_doc)
+
+    # All 15 official generic r4 devices validate and expose null sizing properties in summary
+    grid_doc = validate_device_model_file(
+        SOURCE_ROOT / "artifacts/ies/ies.device.grid_connection/r4/ies.device.grid_connection.device.yaml"
+    )
+    grid_summary = build_device_summary(grid_doc)
+    grid_props = {p["id"]: p["value"] for p in grid_summary["key_properties"]}
+    assert grid_props["max_import_power_kw"] is None
+    assert grid_props["max_export_power_kw"] is None
+
+
+def test_formula_data_generator_runtime_and_guards(tmp_path: Path) -> None:
+    """`ies.data_generator.formula@1.0.0` evaluates equal-length formulas safely and rejects hazards."""
+    from pies_market._contracts import validate_stage_outputs
+
+    plugin_dir = SOURCE_ROOT / "artifacts/ies/ies.data_generator.formula/1.0.0/plugin"
+    gen_script = plugin_dir / "generate.py"
+
+    # 1. Minimal test fixture matches expected/output.csv byte-for-byte
+    min_out = tmp_path / "min_out"
+    min_proc = _run_plugin_script(gen_script, plugin_dir / "tests/minimal/in", min_out)
+    assert min_proc.returncode == 0, min_proc.stderr
+    validate_stage_outputs("data_generator", min_out, produces=["ies.device-data@1.0.0"])
+    assert (min_out / "output.csv").read_bytes() == (
+        plugin_dir / "tests/minimal/expected/output.csv"
+    ).read_bytes()
+
+    def _run_formula(
+        case: str,
+        *,
+        series: list[tuple[str, str, list[float], str, str]],
+        expression: str,
+        source_mode: str = "data_raw",
+        resolution: str = "1h",
+        step_hours: float = 1.0,
+        start_year: int = 2025,
+        horizon: int = 24,
+        output_column: str = "result",
+        output_unit: str = "kW",
+    ) -> tuple[subprocess.CompletedProcess[str], Path]:
+        w_in = tmp_path / f"formula_{case}_in"
+        w_out = tmp_path / f"formula_{case}_out"
+        (w_in / "inputs").mkdir(parents=True)
+        resolved_refs: list[dict[str, object]] = []
+        inputs_param: list[dict[str, object]] = []
+        for idx, (alias, col, vals, ref_res, ref_mode) in enumerate(series):
+            ds_id = 10 + idx
+            csv_lines = [
+                "# schema: ies.device-data",
+                "# schema_version: 1.0.0",
+                f"# dataset_id: ds_{ds_id}",
+                f"# source_mode: {ref_mode}",
+                f"# resolution: {ref_res}",
+                f"# unit.{col}: kW",
+                f"step,{col}",
+                *[f"{i},{v}" for i, v in enumerate(vals)],
+            ]
+            (w_in / f"inputs/ref_{idx}.csv").write_text("\n".join(csv_lines) + "\n", encoding="utf-8")
+            resolved_refs.append(
+                {
+                    "slot": f"ref_{idx}",
+                    "param_path": f"inputs.{idx}.source",
+                    "dataset_id": ds_id,
+                    "column": col,
+                    "schema": "ies.device-data",
+                    "resolution": ref_res,
+                    "source_mode": ref_mode,
+                    "unit": "kW",
+                    "row_count": len(vals),
+                    "source_stage": "persisted",
+                    "dataset_version_id": 100 + idx,
+                    "input_path": f"/work/in/inputs/ref_{idx}.csv",
+                }
+            )
+            inputs_param.append({"alias": alias, "source": {"dataset_id": ds_id, "column": col}})
+        (w_in / "context.json").write_text(
+            json.dumps(
+                {
+                    "schema": "ies.data-generator-input",
+                    "schema_version": "1.0.0",
+                    "target_dataset_id": 50,
+                    "output_csv_dataset_id": "dataset_50",
+                    "seed": None,
+                    "project_baseline": {
+                        "resolution": resolution,
+                        "start_year": start_year,
+                        "operation_years": 1,
+                        "scenario_mode": "single",
+                        "step_duration_hours": step_hours,
+                        "horizon_point_count": horizon,
+                    },
+                    "expected_output": {
+                        "schema": "ies.device-data",
+                        "resolution": resolution,
+                        "source_mode": source_mode,
+                        "columns": [{"name": output_column, "unit": output_unit}],
+                    },
+                    "resolved_references": resolved_refs,
+                }
+            ),
+            encoding="utf-8",
+        )
+        (w_in / "parameters.json").write_text(
+            json.dumps(
+                {
+                    "inputs": inputs_param,
+                    "expression": expression,
+                    "output_column": output_column,
+                    "output_unit": output_unit,
+                }
+            ),
+            encoding="utf-8",
+        )
+        return _run_plugin_script(gen_script, w_in, w_out), w_out
+
+    def _read_vals(out_dir: Path) -> list[float]:
+        return [
+            float(ln.split(",")[1])
+            for ln in (out_dir / "output.csv").read_text(encoding="utf-8").splitlines()
+            if ln and not ln.startswith("#") and not ln.startswith("step,")
+        ]
+
+    # 2. data_full synthesis with calendar variables (year, month, day_of_year, hour_of_day, step)
+    proc_full, out_full = _run_formula(
+        "full_calendar",
+        series=[("a", "elec", [1.0] * 48, "1h", "data_full")],
+        expression="year + month * 0.01 + day_of_year * 0.0001 + hour_of_day * 0.000001 + step * 0",
+        source_mode="data_full",
+        horizon=48,
+        start_year=2024,
+        output_column="cal_code",
+        output_unit="1",
+    )
+    assert proc_full.returncode == 0, proc_full.stderr
+    validate_stage_outputs("data_generator", out_full, produces=["ies.device-data@1.0.0"])
+    vals_full = _read_vals(out_full)
+    assert len(vals_full) == 48
+    assert vals_full[0] == pytest.approx(2024.010100, abs=1e-6)
+    assert vals_full[25] == pytest.approx(2024.010201, abs=1e-6)
+
+    # 3. data_raw synthesis with clip, numeric/boolean if_else, and guarded div-by-zero / sqrt
+    proc_raw, out_raw = _run_formula(
+        "raw_clip_ifelse",
+        series=[
+            ("load", "elec", [10.0, 8.0, 12.0, 5.0], "1h", "data_raw"),
+            ("pv", "solar", [0.0, 10.0, 0.0, 5.0], "1h", "data_raw"),
+        ],
+        expression="clip(if_else(pv > 0, load / pv, 0), 0, 1.5) + if_else(pv, 10, 0)",
+        source_mode="data_raw",
+        horizon=24,
+    )
+    assert proc_raw.returncode == 0, proc_raw.stderr
+    validate_stage_outputs("data_generator", out_raw, produces=["ies.device-data@1.0.0"])
+    assert _read_vals(out_raw) == pytest.approx([0.0, 10.8, 0.0, 11.0])
+
+    # Guarded ternary IfExp + domain guard for sqrt / log / short-circuit and / or
+    proc_guard, out_guard = _run_formula(
+        "raw_ternary_guard",
+        series=[("x", "val", [-4.0, 0.0, 4.0, 9.0], "1h", "data_raw")],
+        expression=(
+            "(sqrt(x) if x >= 0 else 0) "
+            "+ if_else(x > 0 and 12 / x > 2, 100, 0) "
+            "+ if_else(x <= 0 or 12 / x < 2, 0, 10) "
+            "+ if_else(x > 0, log(x) - log(x), 0)"
+        ),
+        source_mode="data_raw",
+        horizon=24,
+    )
+    assert proc_guard.returncode == 0, proc_guard.stderr
+    assert _read_vals(out_guard) == pytest.approx([0.0, 0.0, 112.0, 3.0])
+
+    # 4. Mixed-length rejection
+    proc_len, _ = _run_formula(
+        "mixed_len",
+        series=[
+            ("a", "elec", [1.0, 2.0, 3.0], "1h", "data_raw"),
+            ("b", "solar", [1.0, 2.0], "1h", "data_raw"),
+        ],
+        expression="a + b",
+    )
+    assert proc_len.returncode != 0
+    assert "length mismatch" in proc_len.stderr
+
+    # 5. Resolution mismatch rejection
+    proc_res, _ = _run_formula(
+        "res_mismatch",
+        series=[("a", "elec", [1.0, 2.0], "30min", "data_raw")],
+        expression="a * 2",
+        resolution="1h",
+    )
+    assert proc_res.returncode != 0
+    assert "Resolution mismatch" in proc_res.stderr
+
+    # 6. Numeric hazard rejections: div-by-zero, sqrt(-1), log(0), NaN/Inf
+    for tag, expr in (
+        ("div0", "a / 0"),
+        ("sqrt_neg", "sqrt(a - 10)"),
+        ("log_zero", "log(a - 1)"),
+        ("pow_nan", "pow(-2, 0.5)"),
+        ("exp_inf", "exp(1000)"),
+    ):
+        proc_haz, _ = _run_formula(
+            f"haz_{tag}",
+            series=[("a", "elec", [1.0, 2.0], "1h", "data_raw")],
+            expression=expr,
+        )
+        assert proc_haz.returncode != 0, f"{tag} should fail"
+
+    # 7. Disallowed AST rejections
+    for tag, expr in (
+        ("import", "__import__('os')"),
+        ("attr", "a.__class__"),
+        ("subscript", "a[0]"),
+        ("comp", "[x for x in a]"),
+    ):
+        proc_ast, _ = _run_formula(
+            f"ast_{tag}",
+            series=[("a", "elec", [1.0, 2.0], "1h", "data_raw")],
+            expression=expr,
+        )
+        assert proc_ast.returncode != 0, f"{tag} should fail"
+
+
+def test_market_predefined_monthly_and_property_role_validation_and_summary() -> None:
+    """Market validator accepts/rejects predefined mode='monthly' and exposes optional property role."""
+    import copy
+
+    from pies_market.device_validate import build_device_summary
+
+    monthly_vals = [-8.0, -4.0, 3.0, 11.0, 18.0, 24.0, 29.0, 28.0, 21.0, 13.0, 5.0, -3.0]
+    base_doc = {
+        "schema": "ies.device-model",
+        "schema_version": "1.0.0",
+        "device": {
+            "id": "acme.device.monthly_hp",
+            "names": {"zh-CN": "月度热泵", "en-US": "Monthly HP"},
+            "category": "conversion",
+            "tier": "specialized",
+        },
+        "asset_origin": "new",
+        "properties": {
+            "rated_heat_kw": {"value": 500, "unit": "kW", "role": "sizing"},
+            "cop": {"value": 3.4, "unit": "1", "role": "technical"},
+            "t_ref": {"value": 20, "unit": "°C", "role": "constant"},
+            "max_temp": {"value": 45, "unit": "°C"},
+        },
+        "interfaces": {
+            "elec_in": {
+                "type": "in",
+                "carrier": "electricity",
+                "unit": "kW",
+                "valid_range": {"minimum": 0, "maximum": None},
+            },
+            "heat_out": {
+                "type": "out",
+                "carrier": "heat",
+                "unit": "kW",
+                "valid_range": {"minimum": 0, "maximum": {"property_ref": "rated_heat_kw"}},
+            },
+            "t_amb": {
+                "type": "predefined",
+                "carrier": "heat",
+                "unit": "°C",
+                "valid_range": {"minimum": -30, "maximum": {"property_ref": "max_temp"}},
+            },
+        },
+        "equations": {
+            "variables": {},
+            "relations": [{"id": "r1", "expression": "heat_out[t] = elec_in[t] * cop"}],
+        },
+        "predefined_interfaces": {
+            "t_amb": {"mode": "monthly", "values": monthly_vals},
+        },
+    }
+
+    validated = validate_device_model_mapping(base_doc)
+    summary = build_device_summary(validated)
+    by_id = {p["id"]: p for p in summary["key_properties"]}
+    assert by_id["rated_heat_kw"]["role"] == "sizing"
+    assert by_id["cop"]["role"] == "technical"
+    assert by_id["t_ref"]["role"] == "constant"
+    assert "role" not in by_id["max_temp"]
+
+    # Reject invalid role
+    for bad_role in ("capacity", None, 42):
+        bad = copy.deepcopy(base_doc)
+        bad["properties"]["cop"]["role"] = bad_role
+        with pytest.raises(MarketError):
+            validate_device_model_mapping(bad)
+
+    # Reject invalid monthly payloads (wrong length, bool, NaN/Inf, extra key)
+    for bad_binding in (
+        {"mode": "monthly", "values": [1.0] * 11},
+        {"mode": "monthly", "values": [1.0] * 13},
+        {"mode": "monthly", "values": [True] + [1.0] * 11},
+        {"mode": "monthly", "values": [float("nan")] + [1.0] * 11},
+        {"mode": "monthly", "values": [float("inf")] + [1.0] * 11},
+        {"mode": "monthly", "values": [1.0] * 12, "extra": 1},
+    ):
+        bad = copy.deepcopy(base_doc)
+        bad["predefined_interfaces"]["t_amb"] = bad_binding
+        with pytest.raises(MarketError):
+            validate_device_model_mapping(bad)
+
+    # Reject out-of-range monthly (literal minimum & property_ref maximum)
+    below_min = copy.deepcopy(base_doc)
+    below_min["predefined_interfaces"]["t_amb"]["values"][0] = -31.0
+    with pytest.raises(MarketError, match="out of valid_range"):
+        validate_device_model_mapping(below_min)
+
+    above_ref_max = copy.deepcopy(base_doc)
+    above_ref_max["predefined_interfaces"]["t_amb"]["values"][6] = 46.0
+    with pytest.raises(MarketError, match="out of valid_range"):
+        validate_device_model_mapping(above_ref_max)

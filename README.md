@@ -1,36 +1,49 @@
 # pIES Market (`ThermalEng/pIES-Market`)
 
-Standalone static public market for [pIES](https://pies.maopao.fun/) device models (`ies.device-model@1.0.0`, `.device.zip` distribution) and algorithm plugins (`ies.algorithm-plugin@1.0.0`).
+Standalone static public market for pIES device models (`ies.device-model@1.0.0`) and algorithm plugins (`ies.algorithm-plugin@1.0.0`).
 
 - **Zero backend / database dependency**: uses only `PyYAML` and `jsonschema` against single-source `contracts/schemas/`.
 - **Publisher registry (`publishers.yaml`)**: binds community/vendor prefixes to verified public maintainer email addresses; official `ies.*` artifacts live under `artifacts/ies/...` and may optionally register a public `ies` contact entry in `publishers.yaml`.
-- **Read-only PR validation (`pies_market.check_pr`)**: validates `publishers.yaml`, PR lane trust boundaries (`gateway_submission` vs `maintainer_direct`), artifact ownership, device YAML/package contracts (aligned with pIES backend), plugin packages (`require_market_fields=True`), and optional `--network=none --read-only` Docker container self-tests against `pies-plugin-base:latest`.
-- **Deterministic static release (`pies_market.build_index`)**: builds `dist/index.json` (`ies.market-index@1.0.0` with `device_summary`), deterministic `.device.zip` / `.algorithm.zip` packages under `dist/artifacts/`, and copies the zero-build static browse/download portal `site/` into `dist/`.
+- **Read-only PR validation (`pies_market.check_pr`)**: validates `publishers.yaml`, artifact ownership, device YAML schemas, plugin packages (`require_market_fields=True`), and optional `--network=none --read-only` Docker container self-tests against `pies-plugin-base:latest`.
+- **Deterministic static release (`pies_market.build_index`)**: builds `dist/index.json` (`ies.market-index@1.0.0`), deterministic packages under `dist/artifacts/`, and copies the zero-build static browse/download portal `site/` into `dist/`.
 
-## Public contracts
+## Contract source and builds
 
-[contracts.ref](contracts.ref) pins a full commit of [ThermalEng/pIES](https://github.com/ThermalEng/pIES).
-PR validation and Pages builds check out only its `contracts/` package, which
-contains the schemas and public format rules. To adopt a contract change, update
-the pin to the reviewed pIES commit. The published site is self-contained.
+The backend image and local Market tests import [the shared package](../contracts/README.md)
+from this checkout. Run `bash .github/ci/test-market.sh` from the pIES root.
+The standalone Market selects the same package by commit in `contracts.ref`.
+Its [PR and Pages workflows](https://github.com/ThermalEng/pIES-Market/tree/main/.github/workflows)
+are maintained in the standalone repository.
 
-To build locally, use a clean sibling pIES checkout at the pinned revision.
-From the Market root, mount its contracts read-only just as CI does.
+## Official Reference Catalog (`artifacts/ies/`)
 
-```sh
-git -C ../pIES diff --quiet "$(cat contracts.ref)" -- contracts/ &&
-docker run --rm \
-  --mount "type=bind,src=$PWD/../pIES/contracts,dst=/opt/pies/contracts,readonly" \
-  -e PYTHONPATH=/opt/pies \
-  -v "$PWD:/src/market:ro" -v "$PWD/dist:/dist" python:3.12-slim \
-  sh -ec 'cp -a /src/market /tmp/market && cd /tmp/market && pip install --no-cache-dir . && python -m pies_market.build_index --market-root . --out-dir /dist --json'
-```
+### Device Models (`ies.device-model@1.0.0`, `revision: 4`)
+- `ies.device.pv` (`r4`): Photovoltaic array (`solar_irradiance`, `ambient_temperature` -> `electric_out`, default capex/O&M).
+- `ies.device.wind_turbine` (`r4`): Wind turbine generator (`wind_capacity_factor` -> `electric_out`, default capex/O&M).
+- `ies.device.solar_pv_sample` (`r4`): Minimal sample PV component (`solar_irradiance` -> `electric_out`).
+- `ies.device.battery` (`r4`): Bidirectional battery energy storage (`electricity`, `soc` with charge/discharge efficiencies & capex/O&M).
+- `ies.device.thermal_storage` (`r4`): Bidirectional thermal energy storage tank (`heat`, `stored_energy` with `standby_retention`).
+- `ies.device.chp` (`r4`): Gas-fired combined heat and power unit (`gas_in` -> `electric_out` + `heat_out`).
+- `ies.device.gas_boiler` (`r4`): Gas-fired boiler (`gas_in` -> `heat_out`).
+- `ies.device.heat_pump` (`r4`): Water/air-source heat pump (`electricity_in` + `heat_source_in` -> `heat_out`).
+- `ies.device.electric_chiller` (`r4`): Electric vapor-compression chiller (`electricity_in` -> `cool_out`).
+- `ies.device.absorption_chiller` (`r4`): Heat-driven absorption chiller (`heat_in` + `electricity_in` -> `cool_out`).
+- `ies.device.grid_connection` (`r4`): Campus utility grid import/export boundary (`electricity_import` / `electricity_export` with default constant tariff & capacity charge).
+- `ies.device.electric_load` / `heat_load` / `cooling_load` (`r4`): Predefined multi-carrier demand sinks (decoupled from CSV seed data).
+- `ies.device.power_curve` / `transport_pipe` (`r4`): Specialized power-curve source and thermal transport pipeline.
 
-## Official catalog for pIES 1.9.0
-
-This checkout includes 16 `r3` device packages and 10 plugin releases, including
-both `ies.generator.highs_milp@1.3.0` and `1.3.1`. See the
-[published index](https://market.pies.maopao.fun/index.json) (portal: [market.pies.maopao.fun](https://market.pies.maopao.fun/), fallback mirror: [GitHub Pages](https://thermaleng.github.io/pIES-Market/index.json)) for live
-availability. The catalog is exported one-way from pIES.
-
-> Legacy 1.7.0 (`r2`) artifacts are preserved in Git history at commit `9ad26ed`.
+### Computation Plugins (`ies.algorithm-plugin@1.0.0`)
+- `ies.data_generator.sample_load@2.0.0` (`data_generator`): Parametric synthetic load curve generator (`ies.data-generator-input@1.0.0` -> `ies.device-data@1.0.0`).
+- `ies.data_generator.tou_tariff@3.0.0` (`data_generator`): Parametric time-of-use tariff series generator (`ies.data-generator-input@1.0.0` -> `ies.device-data@1.0.0`).
+- `ies.data_generator.monthly_tou@2.0.0` (`data_generator`): 12-month typical-day time-of-use tariff expander (`ies.data-generator-input@1.0.0` -> `ies.device-data@1.0.0`).
+- `ies.data_generator.naive@2.0.0` (`data_generator`): Single-column repeat/carry-forward & growth extrapolator (`ies.data-generator-input@1.0.0` -> `ies.device-data@1.0.0`).
+- `ies.data_generator.seasonal_joint@2.0.0` (`data_generator`): Seasonal multi-column joint data generator (`ies.data-generator-input@1.0.0` -> `ies.device-data@1.0.0`).
+- `ies.data_generator.resample@2.0.0` (`data_generator`): Cross-resolution time-series resampling generator (`ies.data-generator-input@1.0.0` -> `ies.device-data@1.0.0`).
+- `ies.data_generator.formula@1.0.0` (`data_generator`): Element-wise multi-column formula synthesizer for equal-length `data_raw`/`data_full` series (`ies.data-generator-input@1.0.0` -> `ies.device-data@1.0.0`).
+- `ies.generator.highs_milp@1.4.1` (`generator`): Official HiGHS MILP solver-bundle generator (`ies.generator-input@1.0.0` -> `ies.solver-bundle.mps@1.0.0`), supporting device-bound economics, scheduled/MACRS depreciation (`finance.schedule_depreciation`), and pool-less sales tax.
+- `ies.solver.highs@1.16.2` (`solver`): Official HiGHS MILP/LP solver (`ies.solver-bundle.mps@1.0.0` -> `ies.primal-solution@1.0.0`).
+- `ies.solver.highspy_ref@1.1.0` (`solver`): Reference `highspy==1.16.1` MILP/LP solver (`ies.solver-bundle.mps@1.0.0` -> `ies.primal-solution@1.0.0`).
+- `ies.algorithm.economic_dispatch@1.1.1` (`algorithm`): Iterative Lagrangian dual-bisection dispatch (`ies.stage-input@1.0.0` -> `ies.engineering-solution@1.0.0` + `/work/out/iterations.jsonl`).
+- `ies.evaluator.finance@1.3.1` (`evaluator`): Official primary financial evaluator (`ies.engineering-solution@1.0.0` -> `ies.financial-evaluation@1.0.0`), supporting scheduled/MACRS depreciation (`finance.schedule_depreciation`) and multi-currency regional tax templates.
+- `ies.evaluator.sample_carbon@1.3.0` (`evaluator`): Sample grid-import CO2 evaluator (`ies.engineering-solution@1.0.0` -> `ies.evaluation-report@1.0.0`).
+- `ies.evaluator.carbon_reliability@1.3.0` (`evaluator`): Carbon emissions & supply/renewable reliability evaluator (`ies.engineering-solution@1.0.0` -> `ies.evaluation-report@1.0.0`).
