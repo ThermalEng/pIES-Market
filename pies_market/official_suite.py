@@ -24,7 +24,6 @@ from pies_market._common import MarketValidationError, load_strict_yaml
 from pies_market._contracts import (
     MarketError,
     check_relative_path,
-    collect_dir_data_files,
     collect_dir_docs_and_media,
     default_media_caption,
     pack_device_package,
@@ -42,9 +41,11 @@ OFFICIAL_INJECT_VERSION = "1.0.0"
 OFFICIAL_STAGE_PLUGIN_IDS: tuple[str, ...] = (
     "ies.data_generator.sample_load",
     "ies.data_generator.tou_tariff",
+    "ies.data_generator.monthly_tou",
     "ies.data_generator.naive",
     "ies.data_generator.seasonal_joint",
     "ies.data_generator.resample",
+    "ies.data_generator.formula",
     "ies.generator.highs_milp",
     "ies.solver.highs",
     "ies.evaluator.finance",
@@ -263,8 +264,7 @@ def build_official_suite_bundle(
         if kind == "device_model":
             rev = int(meta["revision"])
             src_yaml = ver_dir / f"{stable_id}.device.yaml"
-            bundled_data = collect_dir_data_files(ver_dir)
-            validate_device_model_file(src_yaml, allow_user_namespace=False, bundled_files=bundled_data)
+            validate_device_model_file(src_yaml, allow_user_namespace=False)
             rel_file = f"{stable_id}-r{rev}.device.zip"
             pack_device_package(
                 ver_dir,

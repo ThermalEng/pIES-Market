@@ -1,0 +1,144 @@
+schema: ies.algorithm-plugin
+schema_version: 1.0.0
+plugin_id: ies.data_generator.naive
+version: 2.0.0
+kind: data_generator
+name:
+  zh_cn: 周期循环展开生成器
+  en_us: Cycle Repeat Generator
+description: Deterministic single-column data generator expanding an upstream data_raw/data_full
+  column across the full operating horizon by cycle repeat, with global scaling and
+  optional periodic growth (day/week/year multiplier).
+license: MPL-2.0
+compatibility:
+  pies: '>=2.0.0,<3.0.0'
+consumes:
+- ies.data-generator-input@1.0.0
+produces:
+- ies.device-data@1.0.0
+output_contract:
+  schema: ies.device-data
+  source_mode: data_full
+  kind: from_references
+  source_param: source
+migration:
+  entrypoint:
+  - python3
+  - migrate.py
+  from_versions: '>=1.0.0,<2.0.0'
+runtime:
+  entrypoint:
+  - python3
+  - generate.py
+  language: python
+  python: '3.12'
+parameters_schema:
+  type: object
+  additionalProperties: false
+  required:
+  - source
+  period_multiple_of_source:
+    enabled_field: enable_periodic_growth
+    period_field: growth_period
+    source_field: source
+  properties:
+    source:
+      type: object
+      additionalProperties: false
+      required:
+      - dataset_id
+      - column
+      data_reference:
+        kind: dataset_column
+        allowed_modes:
+        - data_raw
+        - data_full
+      properties:
+        dataset_id:
+          type: integer
+          minimum: 1
+        column:
+          type: string
+          minLength: 1
+      engineering_semantics:
+        label:
+          zh-CN: 上游数据列
+          en-US: Source data column
+        description:
+          zh-CN: 选择作为循环展开基线的源数据集或上游生成器输出列（如典型日 24h、典型周 7d 或典型年 365d）。
+          en-US: Upstream source or generator column repeated cyclically across the horizon (e.g., 24h day, 7d week, or 365d year).
+    scale:
+      type: number
+      minimum: 0
+      default: 1.0
+      engineering_semantics:
+        label:
+          zh-CN: 比例系数
+          en-US: Scale factor
+        description:
+          zh-CN: 应用于输出序列的全局线性倍率。
+          en-US: Constant linear multiplier applied to all output values.
+    enable_periodic_growth:
+      type: boolean
+      default: false
+      engineering_semantics:
+        label:
+          zh-CN: 启用逐周期增长
+          en-US: Enable periodic growth
+        description:
+          zh-CN: 开启后，按选定周期（天/周/年）逐周期乘以倍数；所选增长周期长度须为原始输入数据长度的整数倍。
+          en-US: When enabled, multiplies the repeated series by period_multiplier each period; the chosen growth period must be an integer multiple of the source length.
+    growth_period:
+      type: string
+      enum:
+      - day
+      - week
+      - year
+      default: year
+      engineering_semantics:
+        label:
+          zh-CN: 增长周期
+          en-US: Growth period
+        description:
+          zh-CN: 启用逐周期增长时的递增周期单位（天、周或年）；须为原始输入数据长度的整数倍。
+          en-US: Period unit for compound growth (day, week, or year); must be an integer multiple of the source length.
+        options:
+          day:
+            label:
+              zh-CN: 天（1 天）
+              en-US: Day (1d)
+          week:
+            label:
+              zh-CN: 周（7 天）
+              en-US: Week (7d)
+          year:
+            label:
+              zh-CN: 年（365 天 / 运营年）
+              en-US: Year (365d / operating year)
+    period_multiplier:
+      type: number
+      minimum: 0
+      default: 1.0
+      engineering_semantics:
+        label:
+          zh-CN: 每周期倍数
+          en-US: Per-period multiplier
+        description:
+          zh-CN: 每个周期相对上一周期的倍率（例如 1.05 表示每周期增长 5%，0.98 表示每周期衰减 2%）。
+          en-US: Factor applied relative to the previous period (e.g. 1.05 for +5% per period, 0.98 for -2%).
+resources:
+  default:
+    cpu: 1
+    memory_mb: 256
+    timeout_seconds: 60
+    process_limit: 8
+  maximum:
+    cpu: 2
+    memory_mb: 1024
+    timeout_seconds: 300
+    process_limit: 16
+tests:
+- id: minimal
+  in: tests/minimal/in
+  expected: tests/minimal/expected
+extensions: {}
